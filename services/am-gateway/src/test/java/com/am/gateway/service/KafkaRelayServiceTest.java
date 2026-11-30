@@ -6,6 +6,7 @@ import com.am.observability.flow.FlowLogger;
 import com.am.observability.flow.FlowSpan;
 import com.am.observability.sanitize.Sanitizer;
 import com.am.portfolio.domain.dto.PortfolioUpdateDto;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,6 +23,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -74,6 +77,73 @@ class KafkaRelayServiceTest {
 
         verify(messagingTemplate).convertAndSend(eq("/topic/stock/RELIANCE"), any(String.class));
         verify(messagingTemplate).convertAndSend(eq("/topic/stock/TCS"), any(String.class));
+    }
+
+    @Test
+    void handleStockUpdate_preservesChangeFieldsForIndexWithSpaces() throws Exception {
+        String message = """
+                {
+                  "eventType": "EQUITY_PRICE_UPDATE",
+                  "equityPrices": [
+                    {
+                      "symbol": "NIFTY 50",
+                      "lastPrice": 25925.20,
+                      "previousClose": 25800.60,
+                      "change": 124.60,
+                      "changePercent": 0.4829,
+                      "exchange": "NSE",
+                      "futureProviderField": "kept"
+                    }
+                  ]
+                }
+                """;
+
+        relayService.handleStockUpdate(message);
+
+        ArgumentCaptor<String> payloadCaptor = ArgumentCaptor.forClass(String.class);
+        verify(messagingTemplate).convertAndSend(eq("/topic/stock/NIFTY 50"), payloadCaptor.capture());
+
+        JsonNode payload = objectMapper.readTree(payloadCaptor.getValue());
+        assertEquals(25925.20, payload.get("lastPrice").asDouble());
+        assertEquals(25800.60, payload.get("previousClose").asDouble());
+        assertEquals(124.60, payload.get("change").asDouble());
+        assertEquals(0.4829, payload.get("changePercent").asDouble());
+        assertEquals("kept", payload.get("futureProviderField").asText());
+    }
+
+    @Test
+    void handleStockUpdate_preservesNegativeZeroAndNullChangeValues() throws Exception {
+        String message = """
+                {
+                  "eventType": "EQUITY_PRICE_UPDATE",
+                  "equityPrices": [
+                    {"symbol": "LOSS", "lastPrice": 90, "previousClose": 100, "change": -10, "changePercent": -10},
+                    {"symbol": "FLAT", "lastPrice": 100, "previousClose": 100, "change": 0, "changePercent": 0},
+                    {"symbol": "PENDING", "lastPrice": 100, "previousClose": null, "change": null, "changePercent": null}
+                  ]
+                }
+                """;
+
+        relayService.handleStockUpdate(message);
+
+        assertRelayedChange("LOSS", -10.0, -10.0, false);
+        assertRelayedChange("FLAT", 0.0, 0.0, false);
+        assertRelayedChange("PENDING", null, null, true);
+    }
+
+    private void assertRelayedChange(String symbol, Double change, Double changePercent, boolean expectNull)
+            throws Exception {
+        ArgumentCaptor<String> payloadCaptor = ArgumentCaptor.forClass(String.class);
+        verify(messagingTemplate).convertAndSend(eq("/topic/stock/" + symbol), payloadCaptor.capture());
+
+        JsonNode payload = objectMapper.readTree(payloadCaptor.getValue());
+        if (expectNull) {
+            assertTrue(payload.get("change").isNull());
+            assertTrue(payload.get("changePercent").isNull());
+        } else {
+            assertEquals(change.doubleValue(), payload.get("change").asDouble());
+            assertEquals(changePercent.doubleValue(), payload.get("changePercent").asDouble());
+        }
     }
 
     @Test

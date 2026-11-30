@@ -33,13 +33,19 @@ public class KafkaRelayService {
         try (FlowSpan span = flowLogger.start("gateway.kafka.relay.stock_update",
                 "payload_bytes", message == null ? 0 : message.length())) {
             try {
-                com.am.common.investment.model.events.EquityPriceUpdateEvent event =
-                        objectMapper.readValue(message, com.am.common.investment.model.events.EquityPriceUpdateEvent.class);
-
+                JsonNode event = objectMapper.readTree(message);
                 int count = 0;
-                if (event.getEquityPrices() != null) {
-                    for (var price : event.getEquityPrices()) {
-                        String symbol = price.getSymbol();
+                JsonNode prices = event.get("equityPrices");
+                if (prices != null && prices.isArray()) {
+                    for (JsonNode price : prices) {
+                        JsonNode symbolNode = price.get("symbol");
+                        if (symbolNode == null || symbolNode.asText().isBlank()) {
+                            continue;
+                        }
+
+                        String symbol = symbolNode.asText();
+                        // The gateway is a transport relay. Forward the original price node so
+                        // new market fields are not removed by an older gateway model.
                         String priceJson = objectMapper.writeValueAsString(price);
                         messagingTemplate.convertAndSend("/topic/stock/" + symbol, priceJson);
                         count++;
