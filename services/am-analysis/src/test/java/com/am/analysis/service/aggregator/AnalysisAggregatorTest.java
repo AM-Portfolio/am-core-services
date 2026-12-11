@@ -95,6 +95,23 @@ public class AnalysisAggregatorTest {
     }
 
     @Test
+    void getPortfolioOverviews_includesEntitiesWithNullPerformance() {
+        AnalysisEntity amPortfolio = new AnalysisEntity();
+        amPortfolio.setSourceId("p-no-perf");
+        amPortfolio.setPerformance(null);
+
+        when(entityLoadService.loadPortfoliosForUser(eq("user1"), any()))
+                .thenReturn(EntityLoadResult.of(List.of(amPortfolio), false));
+        when(tradeClientService.getPortfolios("user1")).thenReturn(List.of());
+
+        var overviews = aggregator.getPortfolioOverviews("user1");
+        assertEquals(1, overviews.size());
+        assertEquals("p-no-perf", overviews.get(0).getPortfolioId());
+        assertEquals(BigDecimal.ZERO, overviews.get(0).getTotalValue());
+        assertEquals(BigDecimal.ZERO, overviews.get(0).getDayChange());
+    }
+
+    @Test
     void getOverallSummary_toleratesNullPerformanceAmounts() {
         AnalysisEntity amPortfolio = new AnalysisEntity();
         amPortfolio.setSourceId("p-null");

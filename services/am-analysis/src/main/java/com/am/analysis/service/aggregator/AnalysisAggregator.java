@@ -3,6 +3,7 @@ package com.am.analysis.service.aggregator;
 import com.am.analysis.adapter.model.AnalysisEntity;
 import com.am.analysis.adapter.model.AnalysisEntityType;
 import com.am.analysis.adapter.model.AnalysisHolding;
+import com.am.analysis.adapter.model.components.PerformanceSummary;
 import com.am.analysis.service.load.AnalysisEntityLoadService;
 import com.am.analysis.service.load.BootstrapTrigger;
 import com.am.analysis.service.load.EntityLoadResult;
@@ -23,6 +24,7 @@ import org.springframework.stereotype.Component;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
 /**
@@ -211,35 +213,25 @@ public class AnalysisAggregator {
 
     public List<PortfolioOverview> getPortfolioOverviews(String userId) {
         List<PortfolioOverview> overviews = new ArrayList<>();
+        CompletableFuture<List<TradePortfolio>> tradeFuture = CompletableFuture
+                .supplyAsync(() -> fetchTradePortfolios(userId))
+                .exceptionally(ex -> {
+                    log.warn("[Aggregator] Async trade portfolio fetch failed: {}", ex.getMessage());
+                    return null;
+                });
+
         List<AnalysisEntity> entities = fetchPortfolioEntities(userId);
         Set<String> coveredIds = new HashSet<>();
 
-        Map<String, LivePriceTick> ticksToUse = fetchLiveTicksForEntities(entities);
+        Map<String, String> isinToTicker = resolveIsinDisplayTickers(entities);
+        Map<String, LivePriceTick> ticksToUse = fetchLiveTicksForEntities(entities, isinToTicker);
         if (ticksToUse != null && !ticksToUse.isEmpty()) {
             LivePriceOverlayHelper.applyAll(entities, ticksToUse);
         }
 
-        Map<String, String> isinToTicker = Map.of();
-        if (entities != null) {
-            List<String> isins = entities.stream()
-                    .flatMap(e -> e.getHoldings() != null ? e.getHoldings().stream() : java.util.stream.Stream.empty())
-                    .map(h -> h.getIdentity() != null ? h.getIdentity().getSymbol() : null)
-                    .filter(s -> s != null && s.length() == 12 && s.matches("[A-Z]{2}[A-Z0-9]{10}"))
-                    .distinct()
-                    .toList();
-            if (!isins.isEmpty()) {
-                try {
-                    isinToTicker = marketDataClientService.resolveIsinsToTickers(isins);
-                } catch (Exception e) {
-                    log.warn("[Aggregator] ISIN resolution failed in overviews: {}", e.getMessage());
-                }
-            }
-        }
-
         if (entities != null) {
             for (AnalysisEntity entity : entities) {
-                if (entity.getPerformance() == null)
-                    continue;
+                PerformanceSummary perf = entity.getPerformance();
                 String pid = entity.getSourceId();
                 coveredIds.add(pid);
 
@@ -284,16 +276,16 @@ public class AnalysisAggregator {
                 }
 
                 BigDecimal val = calcVal > 0 ? BigDecimal.valueOf(calcVal)
-                        : toBd(entity.getPerformance().getTotalValue());
+                        : (perf != null ? toBd(perf.getTotalValue()) : BigDecimal.ZERO);
                 BigDecimal inv = calcInv > 0 ? BigDecimal.valueOf(calcInv)
-                        : toBd(entity.getPerformance().getTotalInvestment());
+                        : (perf != null ? toBd(perf.getTotalInvestment()) : BigDecimal.ZERO);
                 BigDecimal gl = val.subtract(inv);
 
                 double totalGainLossPct = inv.compareTo(BigDecimal.ZERO) > 0
                         ? gl.doubleValue() / inv.doubleValue() * 100.0
                         : 0.0;
 
-                Double rawDayChangePct = entity.getPerformance().getDayChangePercentage();
+                Double rawDayChangePct = perf != null ? perf.getDayChangePercentage() : null;
                 double dayChangePct = rawDayChangePct != null ? rawDayChangePct : 0.0;
 
                 overviews.add(PortfolioOverview.builder()
@@ -306,14 +298,14 @@ public class AnalysisAggregator {
                         .investedValue(inv)
                         .totalReturn(gl)
                         .returnPercentage(totalGainLossPct)
-                        .dayChange(toBd(entity.getPerformance().getDayChange()))
+                        .dayChange(perf != null ? toBd(perf.getDayChange()) : BigDecimal.ZERO)
                         .dayChangePercentage(dayChangePct)
                         .topSymbols(topSymbols)
                         .build());
             }
         }
 
-        List<TradePortfolio> tradePortfolios = fetchTradePortfolios(userId);
+        List<TradePortfolio> tradePortfolios = tradeFuture.join();
         if (tradePortfolios != null) {
             for (TradePortfolio tp : tradePortfolios) {
                 // Skip trade portfolios already represented by am-portfolio
@@ -434,6 +426,12 @@ public class AnalysisAggregator {
      */
     @SuppressWarnings("unchecked")
     public Map<String, LivePriceTick> fetchLiveTicksForEntities(List<AnalysisEntity> entities) {
+        return fetchLiveTicksForEntities(entities, null);
+    }
+
+    private Map<String, LivePriceTick> fetchLiveTicksForEntities(
+            List<AnalysisEntity> entities,
+            Map<String, String> preResolvedIsins) {
         if (entities == null || entities.isEmpty())
             return Map.of();
         try {
@@ -447,17 +445,18 @@ public class AnalysisAggregator {
             if (symbols.isEmpty())
                 return Map.of();
 
-            // Resolve ISINs (12-char codes) to NSE tickers
-            List<String> isins = symbols.stream()
-                    .filter(s -> s.length() == 12 && s.matches("[A-Z]{2}[A-Z0-9]{10}"))
-                    .toList();
-
-            Map<String, String> isinToTicker = Map.of();
-            if (!isins.isEmpty()) {
-                try {
-                    isinToTicker = marketDataClientService.resolveIsinsToTickers(isins);
-                } catch (Exception e) {
-                    log.warn("[Aggregator] ISIN resolution failed: {}", e.getMessage());
+            Map<String, String> isinToTicker = preResolvedIsins != null ? preResolvedIsins : Map.of();
+            if (preResolvedIsins == null) {
+                // Resolve ISINs (12-char codes) to NSE tickers
+                List<String> isins = symbols.stream()
+                        .filter(s -> s.length() == 12 && s.matches("[A-Z]{2}[A-Z0-9]{10}"))
+                        .toList();
+                if (!isins.isEmpty()) {
+                    try {
+                        isinToTicker = marketDataClientService.resolveIsinsToTickers(isins);
+                    } catch (Exception e) {
+                        log.warn("[Aggregator] ISIN resolution failed: {}", e.getMessage());
+                    }
                 }
             }
 
