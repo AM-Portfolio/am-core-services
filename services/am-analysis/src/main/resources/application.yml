@@ -55,8 +55,14 @@ app:
   demo:
     # Shared demo portfolio shown on dashboard for users with 0 portfolios. Set via DEMO_PORTFOLIO_ID in Helm.
     portfolio-id: ${DEMO_PORTFOLIO_ID:}
+  jwt:
+    # Shared with am-portfolio / am-trade for X-Internal-Secret service calls.
+    internal-secret: ${INTERNAL_SECRET_KEY:}
 
 am:
+  portfolio:
+    service:
+      url: ${PORTFOLIO_SERVICE_URL:http://am-portfolio-dev:8080}
   security:
     enabled: true
     proxy-name: "analysis"
@@ -68,6 +74,8 @@ am:
     public-paths:
       - "/actuator/**"
       - "/analysis/actuator/**"
+      - "/v1/analysis/internal/**"
+      - "/analysis/v1/analysis/internal/**"
 
   kafka:
     enabled: ${AM_KAFKA_ENABLED:true}
@@ -94,6 +102,10 @@ am:
     bootstrap:
       enabled: true
       debounce-ms: 60000
+    orphan-reconcile:
+      enabled: ${AM_ANALYSIS_ORPHAN_RECONCILE_ENABLED:true}
+      cron: ${AM_ANALYSIS_ORPHAN_RECONCILE_CRON:0 15 * * * *}
+      page-size: ${AM_ANALYSIS_ORPHAN_RECONCILE_PAGE_SIZE:200}
 
   services:
     market-data-url: ${MARKET_DATA_URL:http://localhost:8092}

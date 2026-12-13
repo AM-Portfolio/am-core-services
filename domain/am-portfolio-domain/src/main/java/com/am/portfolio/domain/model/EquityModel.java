@@ -26,6 +26,7 @@ public class EquityModel {
 
     // Current Market Data
     private Double currentPrice;
+    private String priceSource;
     private Double previousClose;
     private java.time.LocalDateTime lastUpdatedTime;
 

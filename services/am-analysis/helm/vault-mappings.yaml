@@ -50,6 +50,11 @@ vault:
         OAUTH2_CLIENT_SECRET: "AM_ANALYSIS_CLIENT_SECRET"
         DEMO_PORTFOLIO_ID: "DEMO_PORTFOLIO_ID"
 
+    # Shared JWT internal secret (same Vault key as am-portfolio / am-trade auth).
+    auth:
+      mappings:
+        INTERNAL_SECRET_KEY: "SECRET_KEY"
+
     otel:
       mappings:
         TRACING_SAMPLING_PROBABILITY: "TRACING_SAMPLING_PROBABILITY"

@@ -7,6 +7,7 @@ import com.am.analysis.adapter.model.AnalysisGroupBy;
 import com.am.analysis.adapter.model.AnalysisHolding;
 import com.am.analysis.adapter.model.components.InvestmentStats;
 import com.am.analysis.adapter.model.components.MarketStats;
+import com.am.analysis.service.bootstrap.PortfolioBootstrapTrigger;
 import com.am.analysis.service.load.AnalysisEntityLoadService;
 import com.am.analysis.service.load.BootstrapTrigger;
 import com.am.analysis.service.load.EntityLoadResult;
@@ -25,6 +26,7 @@ import com.am.analysis.service.impl.PerformanceAnalysisService;
 import com.am.analysis.service.impl.TopMoversAnalysisService;
 import com.am.analysis.adapter.service.DashboardRefreshPort;
 import com.am.domain.trade.PortfolioOverview;
+import com.am.kafka.config.AnalysisEntityKeys;
 import com.am.kafka.config.KafkaTopics;
 import com.am.kafka.config.Timeframe;
 import com.am.observability.flow.FlowLogger;
@@ -56,6 +58,7 @@ public class DashboardAnalysisService implements DashboardRefreshPort {
     private final PerformanceAnalysisService performanceService;
     private final GlobalPortfolioResolver globalPortfolioResolver;
     private final AnalysisBusinessMetrics businessMetrics;
+    private final PortfolioBootstrapTrigger portfolioBootstrapTrigger;
 
     public DashboardSummary getSummary(String userId) {
         log.info("[Summary] Computing live summary for user {}", userId);
@@ -116,11 +119,11 @@ public class DashboardAnalysisService implements DashboardRefreshPort {
     }
 
     private RecentActivityResponse getRecentActivityUncached(String userId, ActivityFilter filter) {
-        return getRecentActivityUncached(userId, filter, Map.of());
+        return getRecentActivityUncached(userId, filter, Map.of(), true);
     }
 
     private RecentActivityResponse getRecentActivityUncached(String userId, ActivityFilter filter,
-                                                               Map<String, LivePriceTick> liveTicks) {
+            Map<String, LivePriceTick> liveTicks, boolean requestNavRefresh) {
         log.info("[DashboardAnalysisService] Processing recent activity request for userId: {} with filter: {}", userId, filter);
 
         // 1. Load all analysis entities for this user (PORTFOLIO type = live holdings)
@@ -132,6 +135,9 @@ public class DashboardAnalysisService implements DashboardRefreshPort {
         }
         if (ticksToUse != null && !ticksToUse.isEmpty()) {
             LivePriceOverlayHelper.applyAll(entities, ticksToUse);
+        }
+        if (requestNavRefresh && !loadResult.bootstrapRequested()) {
+            requestMissingNav(userId, entities);
         }
         Map<String, String> isinToTicker = aggregator.resolveIsinDisplayTickers(entities);
         log.debug("[DashboardAnalysisService] Found {} analysis entities for userId: {}", entities.size(), userId);
@@ -190,6 +196,30 @@ public class DashboardAnalysisService implements DashboardRefreshPort {
                 .build();
     }
 
+    private void requestMissingNav(String userId, List<AnalysisEntity> entities) {
+        for (AnalysisEntity entity : entities) {
+            if (entity.getHoldings() == null || entity.getHoldings().stream().noneMatch(this::needsNav)) {
+                continue;
+            }
+            String sourceId = entity.getSourceId();
+            String portfolioId = AnalysisEntityKeys.isGlobalSourceId(sourceId) ? null : sourceId;
+            portfolioBootstrapTrigger.requestBootstrap(userId, portfolioId, "DASHBOARD_ACTIVITY_NAV", null);
+        }
+    }
+
+    private boolean needsNav(AnalysisHolding holding) {
+        if (holding == null || holding.getIdentity() == null) {
+            return false;
+        }
+        String symbol = LivePriceOverlayHelper.baseSymbol(holding.getIdentity().getSymbol());
+        if (!symbol.startsWith("INF") || !LivePriceOverlayHelper.looksLikeIsin(symbol)) {
+            return false;
+        }
+        MarketStats market = holding.getMarket();
+        return market == null || market.getPriceSource() == null
+                || MarketStats.PRICE_COST.equals(market.getPriceSource());
+    }
+
     // ─────────────────────────────────────────────────────────────────────
     // Mapping
     // ─────────────────────────────────────────────────────────────────────
@@ -239,7 +269,18 @@ public class DashboardAnalysisService implements DashboardRefreshPort {
         Double dayChange       = mkt != null ? mkt.getDayChange()             : null;
         Double dayChangePct    = mkt != null ? mkt.getDayChangePercentage()   : null;
 
-        if (currentPrice != null && currentPrice > 0 && avgBuyingPrice != null && avgBuyingPrice > 0) {
+        boolean costOnly = mkt != null && MarketStats.PRICE_COST.equals(mkt.getPriceSource());
+        boolean hasMarketPrice = currentPrice != null && Double.isFinite(currentPrice) && currentPrice > 0;
+        if (costOnly || !hasMarketPrice || needsNav(holding)) {
+            currentPrice = null;
+            profitLoss = null;
+            profitLossPct = null;
+            dayChange = null;
+            dayChangePct = null;
+        } else if (avgBuyingPrice == null || !Double.isFinite(avgBuyingPrice) || avgBuyingPrice <= 0) {
+            profitLoss = null;
+            profitLossPct = null;
+        } else {
             double qty = (quantity != null && quantity > 0) ? quantity : 1.0;
             currentValue = currentPrice * qty;
             investmentValue = avgBuyingPrice * qty;
@@ -420,7 +461,7 @@ public class DashboardAnalysisService implements DashboardRefreshPort {
                 "userId", userId, "topic", KafkaTopics.DASHBOARD_ACTIVITY_UPDATE)) {
             try {
                 RecentActivityResponse activity = getRecentActivityUncached(userId,
-                        ActivityFilter.builder().size(10).sortBy("TIMESTAMP").build(), liveTicks);
+                        ActivityFilter.builder().size(10).sortBy("TIMESTAMP").build(), liveTicks, false);
                 if (activity != null) {
                     snapshotService.persist(userId, DashboardWidgetType.ACTIVITY, activity);
                     

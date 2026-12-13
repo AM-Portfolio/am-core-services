@@ -29,10 +29,14 @@ vault:
       path: "apps/data/dev/services/am-identity"
     service-oauth:
       path: "apps/data/dev/services/am-analysis"
+    auth:
+      path: "apps/data/dev/services/am-auth"
 
 # Dev-specific env vars (point to dev cluster services)
 env:
   SPRING_PROFILES_ACTIVE: "dev"
+  PORTFOLIO_SERVICE_URL: "http://am-portfolio-dev:8080"
+  AM_ANALYSIS_ORPHAN_RECONCILE_ENABLED: "true"
   # Must match am-portfolio / kafka-ui "dev". A stale SPRING_KAFKA_BOOTSTRAP_SERVERS
   # pointing at kafka.asrax.in:9092 left am-analysis-group-v2 EMPTY on the real dev cluster
   # (lag on am-portfolio-update) while the pod quietly consumed a different broker.

@@ -2,12 +2,17 @@ package com.am.analysis.service.aggregator;
 
 import com.am.analysis.adapter.model.AnalysisEntity;
 import com.am.analysis.adapter.model.AnalysisEntityType;
+import com.am.analysis.adapter.model.AnalysisHolding;
+import com.am.analysis.adapter.model.components.HoldingIdentity;
+import com.am.analysis.adapter.model.components.InvestmentStats;
 import com.am.analysis.adapter.model.components.PerformanceSummary;
+import com.am.analysis.service.LivePriceOverlayHelper;
 import com.am.analysis.service.load.AnalysisEntityLoadService;
 import com.am.analysis.service.load.EntityLoadResult;
 import com.am.analysis.dto.DashboardSummary;
 import com.am.domain.trade.TradePortfolio;
 import com.am.observability.flow.FlowLogger;
+import com.am.market.client.service.MarketDataClientService;
 import com.am.trade.client.service.TradeClientService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -17,6 +22,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -36,8 +42,42 @@ public class AnalysisAggregatorTest {
     @Mock
     private FlowLogger flowLogger;
 
+    @Mock
+    private MarketDataClientService marketDataClientService;
+
     @InjectMocks
     private AnalysisAggregator aggregator;
+
+    @Test
+    void matchesQualifiedQuotesWithoutUsingAnotherExchangesPrice() {
+        AnalysisHolding nse = holding("NSE");
+        AnalysisHolding bse = holding("BSE");
+        AnalysisEntity entity = AnalysisEntity.builder().holdings(List.of(nse, bse)).build();
+        when(marketDataClientService.getQuotes("NSE:FIXTURE,BSE:FIXTURE", "1D", false))
+                .thenReturn(Map.of("quotes", Map.of(
+                        "FIXTURE", Map.of("lastPrice", 90),
+                        "NSE:FIXTURE", Map.of("lastPrice", 120),
+                        "BSE_EQ|FIXTURE", Map.of("lastPrice", 110))));
+
+        LivePriceOverlayHelper.apply(entity, aggregator.fetchLiveTicksForEntities(List.of(entity)));
+
+        assertEquals(120.0, nse.getMarket().getCurrentPrice());
+        assertEquals(110.0, bse.getMarket().getCurrentPrice());
+
+        when(marketDataClientService.getQuotes("NSE:FIXTURE,BSE:FIXTURE", "1D", false))
+                .thenReturn(Map.of("quotes", Map.of("NSE:FIXTURE", Map.of("lastPrice", 125))));
+        LivePriceOverlayHelper.apply(entity, aggregator.fetchLiveTicksForEntities(List.of(entity)));
+
+        assertEquals(125.0, nse.getMarket().getCurrentPrice());
+        assertEquals(110.0, bse.getMarket().getCurrentPrice());
+    }
+
+    private static AnalysisHolding holding(String exchange) {
+        return AnalysisHolding.builder()
+                .identity(HoldingIdentity.builder().symbol("FIXTURE").exchange(exchange).build())
+                .investment(InvestmentStats.builder().quantity(1.0).averagePrice(100.0).build())
+                .build();
+    }
 
     @Test
     void testGetOverallSummary() {

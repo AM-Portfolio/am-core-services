@@ -142,6 +142,7 @@ public class AnalysisEventMapper {
                                                                         .build())
                                                         .market(MarketStats.builder()
                                                                         .currentPrice(equity.getCurrentPrice())
+                                                                        .priceSource(equity.getPriceSource())
                                                                         .previousClose(equity.getPreviousClose())
                                                                         .dayChange(equity.getDayChange() != null
                                                                                         ? equity.getDayChange()
@@ -299,6 +300,7 @@ public class AnalysisEventMapper {
                 }
                 if (market != null) {
                         model.setCurrentPrice(market.getCurrentPrice());
+                        model.setPriceSource(market.getPriceSource());
                         model.setPreviousClose(market.getPreviousClose());
                         model.setDayChange(market.getDayChange());
                         model.setDayChangePercentage(market.getDayChangePercentage());

@@ -201,13 +201,14 @@ public final class LivePriceOverlayHelper {
         }
 
         boolean intraday = window == null || window.isIntraday();
+        Map<String, LivePriceTick> qualifiedTicks = indexByQuoteKey(ticks);
         double totalValue = 0.0;
         double totalInvestment = 0.0;
         double totalGainLoss = 0.0;
         double todayGainLoss = 0.0;
 
         for (AnalysisHolding holding : entity.getHoldings()) {
-            recalculateHolding(holding, ticks, window);
+            recalculateHolding(holding, qualifiedTicks, window);
 
             InvestmentStats inv = holding.getInvestment();
             MarketStats market = holding.getMarket();
@@ -243,21 +244,7 @@ public final class LivePriceOverlayHelper {
         if (holdingSymbol == null || ticks == null || ticks.isEmpty()) {
             return null;
         }
-        if (ticks.containsKey(holdingSymbol)) {
-            return ticks.get(holdingSymbol);
-        }
-
-        String base = baseSymbol(holdingSymbol);
-        if (ticks.containsKey(base)) {
-            return ticks.get(base);
-        }
-
-        for (Map.Entry<String, LivePriceTick> entry : ticks.entrySet()) {
-            if (baseSymbol(entry.getKey()).equalsIgnoreCase(base)) {
-                return entry.getValue();
-            }
-        }
-        return null;
+        return indexByQuoteKey(ticks).get(quoteKey(holdingSymbol, null));
     }
 
     public static String baseSymbol(String symbol) {
@@ -272,6 +259,34 @@ public final class LivePriceOverlayHelper {
             normalized = normalized.substring(normalized.lastIndexOf(':') + 1);
         }
         return normalized.trim();
+    }
+
+    public static String quoteKey(String symbol, String exchange) {
+        if (symbol == null || symbol.isBlank()) {
+            return "";
+        }
+        int separator = Math.max(symbol.indexOf(':'), symbol.indexOf('|'));
+        String market = separator >= 0 ? symbol.substring(0, separator) : exchange;
+        market = market == null || market.isBlank() ? "NSE" : market.trim().toUpperCase(Locale.ROOT);
+        if (market.equals("NSE_EQ") || market.equals("BSE_EQ")) {
+            market = market.substring(0, 3);
+        }
+        return market + ":" + baseSymbol(symbol).toUpperCase(Locale.ROOT);
+    }
+
+    public static <T> Map<String, T> indexByQuoteKey(Map<String, T> quotes) {
+        Map<String, T> indexed = new HashMap<>();
+        quotes.forEach((symbol, quote) -> {
+            if (symbol != null && quote != null) {
+                String key = quoteKey(symbol, null);
+                if (symbol.indexOf(':') >= 0 || symbol.indexOf('|') >= 0) {
+                    indexed.put(key, quote);
+                } else {
+                    indexed.putIfAbsent(key, quote);
+                }
+            }
+        });
+        return indexed;
     }
 
     /** Expands holding symbols to Redis prev-close key variants (e.g. SAIL → NSE_EQ:SAIL). */
@@ -356,14 +371,17 @@ public final class LivePriceOverlayHelper {
 
         double price = market.getCurrentPrice() != null && market.getCurrentPrice() > 0 ? market.getCurrentPrice() : 0.0;
         Double tickReference = null;
-        LivePriceTick tick = resolveTick(symbol, ticks);
+        LivePriceTick tick = MarketStats.PRICE_NAV.equals(market.getPriceSource())
+                ? null : ticks.get(quoteKey(symbol, holding.getIdentity().getExchange()));
         if (tick != null && tick.lastPrice() > 0) {
             price = tick.lastPrice();
             market.setCurrentPrice(price);
+            market.setPriceSource(MarketStats.PRICE_QUOTE);
             tickReference = tick.previousClose();
         } else if (price <= 0 && avgBuy > 0) {
             price = avgBuy;
             market.setCurrentPrice(price);
+            market.setPriceSource(MarketStats.PRICE_COST);
         }
 
         Double referencePrice = intraday
@@ -391,12 +409,12 @@ public final class LivePriceOverlayHelper {
                 ? (intraday
                     ? computeDailyChangeAmount(qty, price, referencePrice)
                     : computePeriodChangeAmount(qty, price, referencePrice, window))
-                : (existingDayChange != null ? existingDayChange : 0.0);
+                : existingDayChange;
         Double periodChangePct = referencePrice != null
                 ? (intraday
                     ? computeDailyChangePercent(price, referencePrice)
                     : computePeriodChangePercent(price, referencePrice, window))
-                : (existingDayChangePct != null ? existingDayChangePct : 0.0);
+                : existingDayChangePct;
 
         inv.setCurrentValue(currentValue);
         inv.setProfitLoss(profitLoss);

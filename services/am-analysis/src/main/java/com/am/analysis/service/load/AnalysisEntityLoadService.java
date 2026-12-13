@@ -5,6 +5,7 @@ import com.am.analysis.adapter.model.AnalysisEntityType;
 import com.am.analysis.adapter.repository.AnalysisRepository;
 import com.am.analysis.adapter.service.PortfolioIdentity;
 import com.am.analysis.service.bootstrap.PortfolioBootstrapTrigger;
+import com.am.analysis.service.orphan.AnalysisOrphanGuard;
 import com.am.analysis.service.validator.AnalysisAccessValidator;
 import com.am.kafka.config.AnalysisEntityKeys;
 import com.am.observability.flow.FlowLogger;
@@ -36,6 +37,7 @@ public class AnalysisEntityLoadService {
     private final PortfolioBootstrapTrigger portfolioBootstrapTrigger;
     private final FlowLogger flowLogger;
     private final StringRedisTemplate redisTemplate;
+    private final AnalysisOrphanGuard analysisOrphanGuard;
 
     @Value("${app.demo.portfolio-id:}")
     private String demoPortfolioId;
@@ -105,6 +107,14 @@ public class AnalysisEntityLoadService {
         if (portfolios.size() < beforeCollapse) {
             log.info("[EntityLoad] Collapsed {} duplicate portfolio entit(y/ies) for user {} ({} → {})",
                     beforeCollapse - portfolios.size(), userId, beforeCollapse, portfolios.size());
+        }
+
+        // Drop ghosts whose source portfolio no longer exists in am-portfolio (fail-open on outage).
+        int beforeOrphan = portfolios.size();
+        portfolios = analysisOrphanGuard.filterOrphans(userId, portfolios, demoPortfolioId);
+        if (portfolios.size() < beforeOrphan) {
+            log.info("[EntityLoad] Orphan filter removed {} entit(y/ies) for user {} ({} → {})",
+                    beforeOrphan - portfolios.size(), userId, beforeOrphan, portfolios.size());
         }
 
         boolean demoInjected = false;

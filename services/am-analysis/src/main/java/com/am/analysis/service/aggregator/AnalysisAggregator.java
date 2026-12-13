@@ -3,6 +3,8 @@ package com.am.analysis.service.aggregator;
 import com.am.analysis.adapter.model.AnalysisEntity;
 import com.am.analysis.adapter.model.AnalysisEntityType;
 import com.am.analysis.adapter.model.AnalysisHolding;
+import com.am.analysis.adapter.model.components.HoldingIdentity;
+import com.am.analysis.adapter.model.components.MarketStats;
 import com.am.analysis.adapter.model.components.PerformanceSummary;
 import com.am.analysis.service.load.AnalysisEntityLoadService;
 import com.am.analysis.service.load.BootstrapTrigger;
@@ -424,32 +426,38 @@ public class AnalysisAggregator {
      * Helper to fetch live quotes for all holdings across entities when liveTicks
      * is not passed.
      */
-    @SuppressWarnings("unchecked")
     public Map<String, LivePriceTick> fetchLiveTicksForEntities(List<AnalysisEntity> entities) {
         return fetchLiveTicksForEntities(entities, null);
     }
 
     private Map<String, LivePriceTick> fetchLiveTicksForEntities(
-            List<AnalysisEntity> entities,
-            Map<String, String> preResolvedIsins) {
-        if (entities == null || entities.isEmpty())
+            List<AnalysisEntity> entities, Map<String, String> preResolvedIsins) {
+        if (entities == null || entities.isEmpty()) {
             return Map.of();
+        }
         try {
-            List<String> symbols = entities.stream()
-                    .flatMap(e -> e.getHoldings() != null ? e.getHoldings().stream() : java.util.stream.Stream.empty())
-                    .map(h -> h.getIdentity() != null ? h.getIdentity().getSymbol() : null)
+            List<HoldingIdentity> identities = entities.stream()
                     .filter(Objects::nonNull)
+                    .flatMap(entity -> entity.getHoldings() == null
+                            ? java.util.stream.Stream.empty() : entity.getHoldings().stream())
+                    .filter(Objects::nonNull)
+                    .filter(holding -> holding.getMarket() == null
+                            || !MarketStats.PRICE_NAV.equals(holding.getMarket().getPriceSource()))
+                    .map(AnalysisHolding::getIdentity)
+                    .filter(Objects::nonNull)
+                    .filter(identity -> identity.getSymbol() != null && !identity.getSymbol().isBlank())
                     .distinct()
                     .toList();
-
-            if (symbols.isEmpty())
+            if (identities.isEmpty()) {
                 return Map.of();
+            }
 
             Map<String, String> isinToTicker = preResolvedIsins != null ? preResolvedIsins : Map.of();
             if (preResolvedIsins == null) {
-                // Resolve ISINs (12-char codes) to NSE tickers
-                List<String> isins = symbols.stream()
-                        .filter(s -> s.length() == 12 && s.matches("[A-Z]{2}[A-Z0-9]{10}"))
+                List<String> isins = identities.stream()
+                        .map(HoldingIdentity::getSymbol)
+                        .filter(LivePriceOverlayHelper::looksLikeIsin)
+                        .distinct()
                         .toList();
                 if (!isins.isEmpty()) {
                     try {
@@ -460,77 +468,63 @@ public class AnalysisAggregator {
                 }
             }
 
-            List<String> tickersToFetch = new ArrayList<>();
-            for (String sym : symbols) {
-                String resolved = isinToTicker.get(sym);
-                if (resolved != null) {
-                    tickersToFetch.add(resolved);
-                } else {
-                    tickersToFetch.add(sym);
-                    String storedTicker = LivePriceOverlayHelper.storedTradingSymbolFromHoldings(sym, entities);
-                    if (storedTicker != null) {
-                        tickersToFetch.add(storedTicker);
-                    }
-                }
+            Map<String, List<String>> candidatesByHolding = new LinkedHashMap<>();
+            for (HoldingIdentity identity : identities) {
+                String symbol = identity.getSymbol().trim();
+                String holdingKey = LivePriceOverlayHelper.quoteKey(symbol, identity.getExchange());
+                String exchange = holdingKey.substring(0, holdingKey.indexOf(':'));
+                String mapped = isinToTicker.get(symbol);
+                String storedTicker = LivePriceOverlayHelper.storedTradingSymbolFromHoldings(symbol, entities);
+                List<String> candidates = java.util.stream.Stream.of(mapped, symbol, storedTicker)
+                        .filter(candidate -> candidate != null && !candidate.isBlank())
+                        .map(candidate -> LivePriceOverlayHelper.quoteKey(
+                                LivePriceOverlayHelper.baseSymbol(candidate), exchange))
+                        .distinct()
+                        .toList();
+                candidatesByHolding.putIfAbsent(holdingKey, candidates);
             }
 
-            String symbolsCsv = String.join(",", tickersToFetch.stream().filter(Objects::nonNull).distinct().toList());
-            if (symbolsCsv.isBlank())
-                return Map.of();
-
+            String symbolsCsv = candidatesByHolding.values().stream()
+                    .flatMap(Collection::stream)
+                    .distinct()
+                    .collect(Collectors.joining(","));
             Map<String, Object> rawResponse = marketDataClientService.getQuotes(symbolsCsv, "1D", Boolean.FALSE);
             if (rawResponse == null || rawResponse.isEmpty() || rawResponse.containsKey("error")) {
                 return Map.of();
             }
 
-            Object quotesObj = rawResponse.containsKey("quotes") ? rawResponse.get("quotes") : rawResponse;
-            log.info("[Aggregator] getQuotes rawResponse keys: {}, quotesObj type: {}", rawResponse.keySet(),
-                    quotesObj.getClass().getSimpleName());
-            if (quotesObj instanceof Map<?, ?> quotesMap) {
-                Map<String, LivePriceTick> result = new HashMap<>();
-                for (String sym : symbols) {
-                    String ticker = isinToTicker.getOrDefault(sym, sym);
-                    String storedTicker = LivePriceOverlayHelper.storedTradingSymbolFromHoldings(sym, entities);
-
-                    Object quoteData = quotesMap.get(ticker);
-                    if (quoteData == null)
-                        quoteData = quotesMap.get(sym);
-                    if (quoteData == null && storedTicker != null)
-                        quoteData = quotesMap.get(storedTicker);
-
-                    if (quoteData instanceof Map<?, ?> qData) {
-                        Double price = qData.get("lastPrice") != null ? ((Number) qData.get("lastPrice")).doubleValue()
-                                : null;
-                        Double prev = qData.get("previousClose") != null
-                                ? ((Number) qData.get("previousClose")).doubleValue()
-                                : null;
-                        if (prev == null || prev == 0.0) {
-                            if (qData.get("ohlc") instanceof Map<?, ?> ohlc) {
-                                prev = ohlc.get("open") != null ? ((Number) ohlc.get("open")).doubleValue() : null;
-                            }
-                        }
-                        if (price != null && price > 0) {
-                            LivePriceTick liveTick = new LivePriceTick(price, prev);
-                            log.info("[Aggregator] Put liveTick for sym={}, ticker={}, storedTicker={} -> {}", sym, ticker,
-                                    storedTicker, liveTick);
-                            result.put(sym, liveTick);
-                            result.put(ticker, liveTick);
-                            if (storedTicker != null)
-                                result.put(storedTicker, liveTick);
-                        } else {
-                            log.warn("[Aggregator] Price was null or <= 0 for sym={}", sym);
-                        }
-                    } else {
-                        log.warn("[Aggregator] quoteData is NOT a Map for sym={}, type={}", sym,
-                                quoteData != null ? quoteData.getClass().getSimpleName() : "null");
-                    }
-                }
-                return result;
+            Object quotesObj = rawResponse.getOrDefault("quotes", rawResponse);
+            if (!(quotesObj instanceof Map<?, ?> quotesMap)) {
+                return Map.of();
             }
+
+            Map<String, LivePriceTick> responseTicks = new HashMap<>();
+            quotesMap.forEach((key, value) -> {
+                if (key instanceof String symbol && value instanceof Map<?, ?> quote
+                        && quote.get("lastPrice") instanceof Number price
+                        && Double.isFinite(price.doubleValue()) && price.doubleValue() > 0) {
+                    Double previous = quote.get("previousClose") instanceof Number close ? close.doubleValue() : null;
+                    if ((previous == null || previous <= 0) && quote.get("ohlc") instanceof Map<?, ?> ohlc
+                            && ohlc.get("open") instanceof Number open) {
+                        previous = open.doubleValue();
+                    }
+                    responseTicks.put(symbol, new LivePriceTick(price.doubleValue(), previous));
+                }
+            });
+            Map<String, LivePriceTick> indexedTicks = LivePriceOverlayHelper.indexByQuoteKey(responseTicks);
+            Map<String, LivePriceTick> matchedTicks = new HashMap<>();
+            candidatesByHolding.forEach((holdingKey, candidates) -> candidates.stream()
+                    .map(indexedTicks::get)
+                    .filter(Objects::nonNull)
+                    .findFirst()
+                    .ifPresent(tick -> matchedTicks.put(holdingKey, tick)));
+            log.debug("[Aggregator] Matched market quotes for {} of {} holdings", matchedTicks.size(),
+                    candidatesByHolding.size());
+            return matchedTicks;
         } catch (Exception e) {
             log.warn("[Aggregator] Failed to fetch live ticks for entities: {}", e.getMessage());
+            return Map.of();
         }
-        return Map.of();
     }
 
     /**

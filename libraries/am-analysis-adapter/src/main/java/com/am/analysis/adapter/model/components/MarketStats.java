@@ -11,7 +11,12 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @AllArgsConstructor
 public class MarketStats {
+    public static final String PRICE_COST = "COST_BASIS";
+    public static final String PRICE_NAV = "EOD_NAV";
+    public static final String PRICE_QUOTE = "LIVE";
+
     private Double currentPrice;
+    private String priceSource;
     private Double previousClose;
     private Double dayChange;
     private Double dayChangePercentage;
