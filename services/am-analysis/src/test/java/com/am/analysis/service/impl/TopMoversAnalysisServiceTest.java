@@ -124,6 +124,111 @@ public class TopMoversAnalysisServiceTest {
         assertTrue(healthItem.isPresent(), "Should find enriched Healthcare group");
     }
 
+    @Test
+    void qualifiedQuotesRankDailyGainersAndLosersAndWeightAmountsByQuantity() {
+        AnalysisHolding gain = pricedHolding("PNB", 90, 10);
+        AnalysisHolding loss = pricedHolding("INFY", 120, 4);
+        testPortfolio.setHoldings(List.of(gain, loss));
+        when(entityLoadService.loadPortfoliosForUser(eq("user123"), any()))
+                .thenReturn(EntityLoadResult.of(List.of(testPortfolio), false));
+        when(marketDataClientService.getQuotes(anyString(), eq("1D"), eq(false)))
+                .thenReturn(java.util.Map.of("quotes", java.util.Map.of(
+                        "NSE:PNB", java.util.Map.of("lastPrice", 102.0, "previousClose", 100.0),
+                        "NSE:INFY", java.util.Map.of("lastPrice", 97.0, "previousClose", 100.0))));
+
+        TopMoversResponse result = topMoversAnalysisService.getTopMovers(
+                null, AnalysisEntityType.PORTFOLIO, "1D", "user123", AnalysisGroupBy.STOCK);
+        assertEquals("PNB", result.getGainers().get(0).getSymbol());
+        assertEquals(2.0, result.getGainers().get(0).getChangePercentage(), 0.001);
+        assertEquals(20.0, result.getGainers().get(0).getChangeAmount().doubleValue(), 0.001);
+        assertEquals("INFY", result.getLosers().get(0).getSymbol());
+        assertEquals(-12.0, result.getLosers().get(0).getChangeAmount().doubleValue(), 0.001);
+    }
+
+    @Test
+    void weeklyRankingUsesRedisWindowReferenceInsteadOfDailyQuoteClose() {
+        testPortfolio.setHoldings(List.of(pricedHolding("PNB", 90, 10)));
+        when(entityLoadService.loadOne(any())).thenReturn(EntityLoadResult.of(List.of(testPortfolio), false));
+        when(previousCloseRedisService.readWindowForSymbols(anyCollection(), eq(Timeframe.ONE_WEEK)))
+                .thenReturn(java.util.Map.of("NSE_EQ:PNB", 100.0));
+        when(marketDataClientService.getQuotes(anyString(), eq("1D"), eq(false)))
+                .thenReturn(java.util.Map.of("quotes", java.util.Map.of(
+                        "NSE:PNB", java.util.Map.of("lastPrice", 110.0, "previousClose", 115.0))));
+        TopMoversResponse result = topMoversAnalysisService.getTopMovers(
+                "test", AnalysisEntityType.PORTFOLIO, "1W", "user123", AnalysisGroupBy.STOCK);
+        assertEquals(10.0, result.getGainers().get(0).getChangePercentage(), 0.001);
+        assertEquals(100.0, result.getGainers().get(0).getChangeAmount().doubleValue(), 0.001);
+        assertTrue(result.getLosers().isEmpty());
+    }
+
+    @Test
+    void missingReferenceDoesNotRankLifetimeProfitOrUseSessionOpen() {
+        testPortfolio.setHoldings(List.of(pricedHolding("PNB", 90, 10)));
+        when(entityLoadService.loadOne(any())).thenReturn(EntityLoadResult.of(List.of(testPortfolio), false));
+        when(marketDataClientService.getQuotes(anyString(), eq("1D"), eq(false)))
+                .thenReturn(java.util.Map.of("quotes", java.util.Map.of(
+                        "NSE:PNB", java.util.Map.of("lastPrice", 110.0, "ohlc", java.util.Map.of("open", 100.0)))));
+        TopMoversResponse result = topMoversAnalysisService.getTopMovers(
+                "test", AnalysisEntityType.PORTFOLIO, "1D", "user123", AnalysisGroupBy.STOCK);
+        assertTrue(result.getGainers().isEmpty());
+        assertTrue(result.getLosers().isEmpty());
+    }
+
+    private AnalysisHolding pricedHolding(String symbol, double price, double quantity) {
+        return AnalysisHolding.builder()
+                .identity(HoldingIdentity.builder().symbol(symbol).exchange("NSE").build())
+                .investment(InvestmentStats.builder().quantity(quantity).averagePrice(50.0)
+                        .investmentValue(50 * quantity).value(price * quantity)
+                        .profitLossPercentage(80.0).build())
+                .market(MarketStats.builder().currentPrice(price).build()).build();
+    }
+
+    @Test
+    void quoteWithoutPreviousCloseKeepsRedisReferenceAndUsesLatestPrice() {
+        testPortfolio.setHoldings(List.of(pricedHolding("PNB", 90, 10)));
+        when(entityLoadService.loadOne(any())).thenReturn(EntityLoadResult.of(List.of(testPortfolio), false));
+        when(previousCloseRedisService.readWindowForSymbols(anyCollection(), eq(Timeframe.ONE_DAY)))
+                .thenReturn(java.util.Map.of("NSE_EQ:PNB", 100.0));
+        when(marketDataClientService.getQuotes(anyString(), eq("1D"), eq(false)))
+                .thenReturn(java.util.Map.of("quotes", java.util.Map.of(
+                        "NSE:PNB", java.util.Map.of("lastPrice", 110.0))));
+        TopMoversResponse result = topMoversAnalysisService.getTopMovers(
+                "test", AnalysisEntityType.PORTFOLIO, "1D", "user123", AnalysisGroupBy.STOCK);
+        assertEquals(110.0, result.getGainers().get(0).getPrice().doubleValue(), 0.001);
+        assertEquals(10.0, result.getGainers().get(0).getChangePercentage(), 0.001);
+    }
+
+    @Test
+    void weeklyRankingWithoutReferenceDoesNotReuseStoredDailyChange() {
+        AnalysisHolding holding = pricedHolding("PNB", 110, 10);
+        holding.getMarket().setPreviousClose(100.0);
+        holding.getMarket().setDayChange(100.0);
+        holding.getMarket().setDayChangePercentage(10.0);
+        testPortfolio.setHoldings(List.of(holding));
+        when(entityLoadService.loadOne(any())).thenReturn(EntityLoadResult.of(List.of(testPortfolio), false));
+        TopMoversResponse result = topMoversAnalysisService.getTopMovers(
+                "test", AnalysisEntityType.PORTFOLIO, "1W", "user123", AnalysisGroupBy.STOCK);
+        assertTrue(result.getGainers().isEmpty());
+        assertTrue(result.getLosers().isEmpty());
+    }
+
+    @Test
+    void bseHoldingUsesBseQuoteWhenBothExchangesReturnPrices() {
+        AnalysisHolding holding = pricedHolding("PNB", 90, 10);
+        holding.getIdentity().setExchange("BSE");
+        testPortfolio.setHoldings(List.of(holding));
+        when(entityLoadService.loadOne(any())).thenReturn(EntityLoadResult.of(List.of(testPortfolio), false));
+        when(marketDataClientService.getQuotes(anyString(), eq("1D"), eq(false)))
+                .thenReturn(java.util.Map.of("quotes", java.util.Map.of(
+                        "NSE:PNB", java.util.Map.of("lastPrice", 102.0, "previousClose", 100.0),
+                        "BSE:PNB", java.util.Map.of("lastPrice", 98.0, "previousClose", 100.0))));
+        TopMoversResponse result = topMoversAnalysisService.getTopMovers(
+                "test", AnalysisEntityType.PORTFOLIO, "1D", "user123", AnalysisGroupBy.STOCK);
+        assertTrue(result.getGainers().isEmpty());
+        assertEquals(-2.0, result.getLosers().get(0).getChangePercentage(), 0.001);
+        assertEquals(98.0, result.getLosers().get(0).getPrice().doubleValue(), 0.001);
+    }
+
 
     @Test
     void testGetTopMoversWithinEntity_GroupByMarketCap() {

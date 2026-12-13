@@ -108,22 +108,6 @@ public class TopMoversAnalysisService {
                     .limit(10)
                     .toList();
 
-            if (gainers.isEmpty() && losers.isEmpty() && !holdings.isEmpty()) {
-                log.info("[TopMovers] Zero daily movement for userId={} tf={}. Falling back to overall holding performance ranking.",
-                        userId, normalizedTf);
-                gainers = holdings.stream()
-                        .filter(h -> resolveOverallReturnMetric(h) > 0)
-                        .sorted((h1, h2) -> Double.compare(resolveOverallReturnMetric(h2), resolveOverallReturnMetric(h1)))
-                        .limit(10)
-                        .toList();
-
-                losers = holdings.stream()
-                        .filter(h -> resolveOverallReturnMetric(h) < 0)
-                        .sorted((h1, h2) -> Double.compare(resolveOverallReturnMetric(h1), resolveOverallReturnMetric(h2)))
-                        .limit(10)
-                        .toList();
-            }
-
             return buildTopMoversResponseFromHoldings(gainers, losers, normalizedTf, totalPortfolioValue);
         }
 
@@ -229,8 +213,29 @@ public class TopMoversAnalysisService {
         Map<String, LivePriceTick> ticks = buildTicksFromHoldingsAndPrevClose(
                 portfolios, holdingSymbols, prevCloseByRedisKey);
 
-        // Always fetch live quotes from market data service to ensure prices and day changes are accurate
-        ticks = buildTicksFromLiveQuotes(portfolios, holdingSymbols);
+        // Keep Redis references when quotes are unavailable or omit previous close.
+        Map<String, LivePriceTick> quotedTicks = buildTicksFromLiveQuotes(portfolios, holdingSymbols);
+        for (Map.Entry<String, LivePriceTick> entry : quotedTicks.entrySet()) {
+            LivePriceTick fallback = ticks.get(entry.getKey());
+            Double reference = window.isIntraday() ? entry.getValue().previousClose() : null;
+            if (reference == null && fallback != null) {
+                reference = fallback.previousClose();
+            }
+            ticks.put(entry.getKey(), new LivePriceTick(entry.getValue().lastPrice(), reference));
+        }
+
+        // Stored day changes are not a reference for a weekly/monthly ranking.
+        if (!window.isIntraday()) {
+            for (AnalysisEntity portfolio : portfolios) {
+                if (portfolio.getHoldings() == null) continue;
+                for (AnalysisHolding holding : portfolio.getHoldings()) {
+                    if (holding.getMarket() == null) continue;
+                    holding.getMarket().setPreviousClose(null);
+                    holding.getMarket().setDayChange(null);
+                    holding.getMarket().setDayChangePercentage(null);
+                }
+            }
+        }
 
         if (!ticks.isEmpty()) {
             LivePriceOverlayHelper.applyAll(portfolios, ticks, window);
@@ -244,7 +249,7 @@ public class TopMoversAnalysisService {
      * 1. Detect ISINs (12-char alphanumeric)
      * 2. Resolve ISIN -> NSE ticker via searchSecurities()
      * 3. Fetch live quotes via getQuotes() to get lastPrice / changePercent
-     * 4. Apply dayChange% directly to holdings (so computeChangePercentage uses it)
+     * 4. Return exchange-qualified ticks for the shared price overlay
      */
     @SuppressWarnings("unchecked")
     private Map<String, LivePriceTick> buildTicksFromLiveQuotes(
@@ -299,42 +304,38 @@ public class TopMoversAnalysisService {
             if (rawResponse.containsKey("quotes") && rawResponse.get("quotes") instanceof Map) {
                 quotes = (Map<String, Object>) rawResponse.get("quotes");
             }
+            quotes = LivePriceOverlayHelper.indexByQuoteKey(quotes);
 
-            // Step 4: Build ticks and apply dayChange% directly to holdings
+            // Step 4: Build ticks for the exchange stored on the holding.
             for (String originalSym : holdingSymbols) {
                 String ticker = isinToTicker.getOrDefault(originalSym, originalSym);
                 String storedTicker = LivePriceOverlayHelper.storedTradingSymbolFromHoldings(originalSym, portfolios);
-                Object quoteObj = quotes.get(ticker);
+                String exchange = holdingExchange(portfolios, originalSym);
+                Object quoteObj = quotes.get(LivePriceOverlayHelper.quoteKey(ticker, exchange));
                 if (quoteObj == null) {
-                    quoteObj = quotes.get(originalSym);
+                    quoteObj = quotes.get(LivePriceOverlayHelper.quoteKey(originalSym, exchange));
                 }
                 if (quoteObj == null && storedTicker != null) {
-                    quoteObj = quotes.get(storedTicker);
+                    quoteObj = quotes.get(LivePriceOverlayHelper.quoteKey(storedTicker, exchange));
                 }
 
                 if (quoteObj instanceof Map) {
                     Map<String, Object> q = (Map<String, Object>) quoteObj;
                     Double lastPrice = toDouble(q.get("lastPrice"));
                     Double prevClose = toDouble(q.get("previousClose"));
-                    if (prevClose == null || prevClose == 0.0) {
-                        if (q.get("ohlc") instanceof Map<?, ?> ohlc) {
-                            prevClose = toDouble(ohlc.get("open"));
-                        }
-                    }
                     Double changePercent = toDouble(q.get("changePercent"));
-                    if (changePercent == null && lastPrice != null && prevClose != null && prevClose > 0) {
-                        changePercent = ((lastPrice - prevClose) / prevClose) * 100.0;
+                    if ((prevClose == null || prevClose <= 0) && lastPrice != null
+                            && changePercent != null && Double.isFinite(changePercent) && changePercent > -100) {
+                        prevClose = lastPrice / (1 + changePercent / 100.0);
                     }
                     if (lastPrice != null && lastPrice > 0) {
-                        LivePriceTick tick = new LivePriceTick(lastPrice, prevClose != null ? prevClose : lastPrice);
-                        result.put(originalSym, tick);
-                        result.put(ticker, tick);
+                        LivePriceTick tick = new LivePriceTick(lastPrice, prevClose);
+                        result.put(LivePriceOverlayHelper.quoteKey(originalSym, exchange), tick);
+                        result.put(LivePriceOverlayHelper.quoteKey(ticker, exchange), tick);
                         if (storedTicker != null) {
-                            result.put(storedTicker, tick);
+                            result.put(LivePriceOverlayHelper.quoteKey(storedTicker, exchange), tick);
                         }
-                        // Directly stamp dayChange% and live prices onto holdings
-                        applyDayChangeToHoldings(portfolios, originalSym, ticker,
-                                lastPrice, prevClose != null ? prevClose : lastPrice, changePercent != null ? changePercent : 0.0);
+                        // The shared overlay computes quantity-weighted movement once.
                     }
                 }
             }
@@ -343,42 +344,6 @@ public class TopMoversAnalysisService {
             log.warn("[TopMovers] Failed to build live ticks from quotes: {}", e.getMessage());
         }
         return result;
-    }
-
-    /** Stamps live market stats directly onto matched holdings (by ISIN or ticker). */
-    private void applyDayChangeToHoldings(List<AnalysisEntity> portfolios,
-                                           String isinKey, String tickerKey,
-                                           Double lastPrice, Double prevClose,
-                                           Double changePercent) {
-        for (AnalysisEntity portfolio : portfolios) {
-            if (portfolio.getHoldings() == null) continue;
-            for (com.am.analysis.adapter.model.AnalysisHolding holding : portfolio.getHoldings()) {
-                if (holding.getIdentity() == null) continue;
-                String sym = holding.getIdentity().getSymbol();
-                if (sym != null && (sym.equals(isinKey) || sym.equals(tickerKey))) {
-                    if (holding.getMarket() == null) {
-                        holding.setMarket(com.am.analysis.adapter.model.components.MarketStats.builder().build());
-                    }
-                    holding.getMarket().setCurrentPrice(lastPrice);
-                    holding.getMarket().setPreviousClose(prevClose);
-                    holding.getMarket().setDayChange(lastPrice - prevClose);
-                    holding.getMarket().setDayChangePercentage(changePercent);
-
-                    if (holding.getInvestment() != null && holding.getInvestment().getAveragePrice() != null && holding.getInvestment().getAveragePrice() > 0) {
-                        double buyPrice = holding.getInvestment().getAveragePrice();
-                        double qty = holding.getInvestment().getQuantity() != null ? holding.getInvestment().getQuantity() : 1.0;
-                        double curVal = lastPrice * qty;
-                        double invVal = buyPrice * qty;
-                        double pnl = curVal - invVal;
-                        double pnlPct = ((lastPrice - buyPrice) / buyPrice) * 100.0;
-
-                        holding.getInvestment().setCurrentValue(curVal);
-                        holding.getInvestment().setProfitLoss(pnl);
-                        holding.getInvestment().setProfitLossPercentage(pnlPct);
-                    }
-                }
-            }
-        }
     }
 
     private static Double toDouble(Object o) {
@@ -411,9 +376,18 @@ public class TopMoversAnalysisService {
                 continue;
             }
             Double prevClose = LivePriceOverlayHelper.resolvePrevClose(symbol, prevCloseByRedisKey);
-            ticks.put(symbol, new LivePriceTick(lastPrice, prevClose));
+            ticks.put(LivePriceOverlayHelper.quoteKey(symbol, holdingExchange(portfolios, symbol)),
+                    new LivePriceTick(lastPrice, prevClose));
         }
         return ticks;
+    }
+
+    private static String holdingExchange(List<AnalysisEntity> portfolios, String symbol) {
+        return portfolios.stream().filter(p -> p.getHoldings() != null)
+                .flatMap(p -> p.getHoldings().stream())
+                .filter(h -> h.getIdentity() != null && symbol.equals(h.getIdentity().getSymbol()))
+                .map(h -> h.getIdentity().getExchange()).filter(java.util.Objects::nonNull)
+                .findFirst().orElse(null);
     }
 
     private static Double findCurrentPrice(List<AnalysisEntity> portfolios, String symbol) {
@@ -442,8 +416,8 @@ public class TopMoversAnalysisService {
         if (h.getInvestment() == null) {
             return null;
         }
-        // 1. Prefer live day-change percentage when non-zero market data is available
-        if (h.getMarket() != null && h.getMarket().getDayChangePercentage() != null && h.getMarket().getDayChangePercentage() != 0.0) {
+        // Zero is a valid movement, not a reason to substitute lifetime P&L.
+        if (h.getMarket() != null && h.getMarket().getDayChangePercentage() != null) {
             return h.getMarket().getDayChangePercentage();
         }
         // 2. Try to compute from current price vs previous close
@@ -455,18 +429,6 @@ public class TopMoversAnalysisService {
                         ? LivePriceOverlayHelper.computeDailyChangePercent(price, reference)
                         : LivePriceOverlayHelper.computePeriodChangePercent(price, reference, resolveTimeframe(timeFrame));
             }
-        }
-        // 3. Fallback: use total P&L percentage (inception return) when no live data is available
-        //    This ensures Market Movers shows something meaningful even without a live price feed.
-        Double pnlPct = h.getInvestment().getProfitLossPercentage();
-        if (pnlPct != null) {
-            return pnlPct;
-        }
-        // 4. Compute P&L % from raw investment values
-        Double curVal = h.getInvestment().getCurrentValue();
-        Double invVal = h.getInvestment().getInvestmentValue();
-        if (curVal != null && invVal != null && invVal > 0) {
-            return ((curVal - invVal) / invVal) * 100.0;
         }
         return null;
     }
@@ -494,17 +456,6 @@ public class TopMoversAnalysisService {
                         ? LivePriceOverlayHelper.computeDailyChangeAmount(qty, price, reference)
                         : LivePriceOverlayHelper.computePeriodChangeAmount(qty, price, reference, resolveTimeframe(timeFrame));
             }
-        }
-        // 3. Fallback: use stored profitLoss (total P&L amount)
-        Double pnl = h.getInvestment().getProfitLoss();
-        if (pnl != null) {
-            return pnl;
-        }
-        // 4. Compute from raw values
-        Double curVal = h.getInvestment().getCurrentValue();
-        Double invVal = h.getInvestment().getInvestmentValue();
-        if (curVal != null && invVal != null) {
-            return curVal - invVal;
         }
         return null;
     }
@@ -670,7 +621,8 @@ public class TopMoversAnalysisService {
                 .sector(h.getClassification() != null ? h.getClassification().getSector() : "Unknown")
                 .assetClass(h.getIdentity() != null ? h.getIdentity().getAssetClass() : "Unknown")
                 .marketCapType(h.getClassification() != null ? h.getClassification().getMarketCapType() : "Unknown")
-                .quantity(h.getInvestment() != null ? h.getInvestment().getQuantity() : 0.0)
+                .quantity(h.getInvestment() != null && h.getInvestment().getQuantity() != null
+                        ? h.getInvestment().getQuantity() : 0.0)
                 .currentValue(BigDecimal.valueOf(val).setScale(2, java.math.RoundingMode.HALF_UP))
                 .investedValue(BigDecimal.valueOf(invested).setScale(2, java.math.RoundingMode.HALF_UP))
                 .allocationPercentage(BigDecimal.valueOf(allocPct).setScale(2, java.math.RoundingMode.HALF_UP).doubleValue())
@@ -822,17 +774,4 @@ public class TopMoversAnalysisService {
         }
     }
 
-    private double resolveOverallReturnMetric(com.am.analysis.adapter.model.AnalysisHolding h) {
-        if (h == null) return 0.0;
-        if (h.getInvestment() != null && h.getInvestment().getProfitLossPercentage() != null) {
-            return h.getInvestment().getProfitLossPercentage();
-        }
-        if (h.getInvestment() != null && h.getInvestment().getAveragePrice() != null && h.getInvestment().getAveragePrice() > 0) {
-            double buyPrice = h.getInvestment().getAveragePrice();
-            double currentPrice = (h.getMarket() != null && h.getMarket().getCurrentPrice() != null && h.getMarket().getCurrentPrice() > 0)
-                    ? h.getMarket().getCurrentPrice() : buyPrice;
-            return ((currentPrice - buyPrice) / buyPrice) * 100.0;
-        }
-        return 0.0;
-    }
 }
