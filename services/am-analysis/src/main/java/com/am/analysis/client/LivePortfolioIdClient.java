@@ -3,6 +3,7 @@ package com.am.analysis.client;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import io.github.resilience4j.retry.annotation.Retry;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.client.RestTemplateBuilder;
 import org.springframework.core.ParameterizedTypeReference;
@@ -33,6 +34,7 @@ public class LivePortfolioIdClient {
     private final String baseUrl;
     private final String internalSecret;
 
+    @Autowired
     public LivePortfolioIdClient(
             RestTemplateBuilder restTemplateBuilder,
             @Value("${am.portfolio.service.url:http://am-portfolio-dev:8080}") String baseUrl,
