@@ -152,10 +152,53 @@ class AnalysisIngestionServiceTest {
     void delete_whenEntityMissing_stillRefreshesDashboard() {
         String entityId = AnalysisEntityKeys.portfolioEntityId(PORTFOLIO_ID, USER_ID);
         when(repository.findById(entityId)).thenReturn(Optional.empty());
+        when(repository.findByOwnerIdAndType(USER_ID, AnalysisEntityType.PORTFOLIO))
+                .thenReturn(java.util.List.of());
 
         service.delete(PORTFOLIO_ID, USER_ID);
 
         verify(repository, never()).delete(any());
+        verify(dashboardRefreshPort, timeout(2000)).publishDashboardUpdate(USER_ID);
+    }
+
+    @Test
+    void delete_uuidMiss_identityFallbackDeletesCollapsedEntity() {
+        String collapsedId = "22222222-2222-2222-2222-222222222222";
+        String entityId = AnalysisEntityKeys.portfolioEntityId(PORTFOLIO_ID, USER_ID);
+        AnalysisEntity collapsed = AnalysisEntity.builder()
+                .id("PORTFOLIO_" + collapsedId)
+                .sourceId(collapsedId)
+                .type(AnalysisEntityType.PORTFOLIO)
+                .ownerId(USER_ID)
+                .brokerType("ZERODHA")
+                .portfolioName("Zerodha")
+                .build();
+        when(repository.findById(entityId)).thenReturn(Optional.empty());
+        when(repository.findByOwnerIdAndType(USER_ID, AnalysisEntityType.PORTFOLIO))
+                .thenReturn(java.util.List.of(collapsed));
+
+        service.delete(PORTFOLIO_ID, USER_ID, "ZERODHA", "Zerodha");
+
+        verify(repository).delete(collapsed);
+        verify(dashboardRefreshPort, timeout(2000)).publishDashboardUpdate(USER_ID);
+    }
+
+    @Test
+    void delete_uuidMiss_sourceIdMatchDeletesEvenWithoutBroker() {
+        String entityId = AnalysisEntityKeys.portfolioEntityId(PORTFOLIO_ID, USER_ID);
+        AnalysisEntity bySource = AnalysisEntity.builder()
+                .id("PORTFOLIO_other")
+                .sourceId(PORTFOLIO_ID)
+                .type(AnalysisEntityType.PORTFOLIO)
+                .ownerId(USER_ID)
+                .build();
+        when(repository.findById(entityId)).thenReturn(Optional.empty());
+        when(repository.findByOwnerIdAndType(USER_ID, AnalysisEntityType.PORTFOLIO))
+                .thenReturn(java.util.List.of(bySource));
+
+        service.delete(PORTFOLIO_ID, USER_ID, null, null);
+
+        verify(repository).delete(bySource);
         verify(dashboardRefreshPort, timeout(2000)).publishDashboardUpdate(USER_ID);
     }
 
@@ -247,6 +290,8 @@ class AnalysisIngestionServiceTest {
         ReflectionTestUtils.setField(service, "dashboardRefreshPort", null);
         String entityId = AnalysisEntityKeys.portfolioEntityId(PORTFOLIO_ID, USER_ID);
         when(repository.findById(entityId)).thenReturn(Optional.empty());
+        when(repository.findByOwnerIdAndType(USER_ID, AnalysisEntityType.PORTFOLIO))
+                .thenReturn(java.util.List.of());
 
         service.delete(PORTFOLIO_ID, USER_ID);
 

@@ -29,10 +29,15 @@ public class PortfolioEventListener {
                     PortfolioUpdateEvent.class);
 
             // Null/blank action keeps the historical ingest path (create/update unchanged).
+            // DELETE and DELETE_PORTFOLIO (trade→portfolio inbound action string) both tombstone.
             String action = event.getAction();
-            if (action != null && "DELETE".equalsIgnoreCase(action.trim())) {
-                log.info("Deleting analysis data for portfolioId={}", event.getPortfolioId());
-                ingestionService.delete(event.getPortfolioId(), event.getUserId());
+            if (isDeleteAction(action)) {
+                log.info("Deleting analysis data for portfolioId={} action={}", event.getPortfolioId(), action);
+                ingestionService.delete(
+                        event.getPortfolioId(),
+                        event.getUserId(),
+                        event.getBrokerType(),
+                        event.getName());
             } else {
                 var entity = mapper.mapPortfolioEvent(event);
                 ingestionService.ingest(entity);
@@ -40,5 +45,14 @@ public class PortfolioEventListener {
         } catch (Exception e) {
             log.error("Failed to process portfolio event", e);
         }
+    }
+
+    static boolean isDeleteAction(String action) {
+        if (action == null || action.isBlank()) {
+            return false;
+        }
+        String normalized = action.trim();
+        return "DELETE".equalsIgnoreCase(normalized)
+                || "DELETE_PORTFOLIO".equalsIgnoreCase(normalized);
     }
 }

@@ -40,13 +40,30 @@ class PortfolioEventListenerTest {
                 .userId("user-1")
                 .portfolioId("p-1")
                 .action("DELETE")
+                .brokerType("ZERODHA")
+                .name("Zerodha")
                 .build();
 
         listener.listen(objectMapper.writeValueAsString(event));
 
-        verify(ingestionService).delete("p-1", "user-1");
+        verify(ingestionService).delete("p-1", "user-1", "ZERODHA", "Zerodha");
         verify(ingestionService, never()).ingest(any());
         verifyNoInteractions(mapper);
+    }
+
+    @Test
+    void listen_deletePortfolioAction_callsDelete() throws Exception {
+        PortfolioUpdateEvent event = PortfolioUpdateEvent.builder()
+                .userId("user-1")
+                .portfolioId("p-1")
+                .action("DELETE_PORTFOLIO")
+                .name("Upstox")
+                .build();
+
+        listener.listen(objectMapper.writeValueAsString(event));
+
+        verify(ingestionService).delete("p-1", "user-1", null, "Upstox");
+        verify(ingestionService, never()).ingest(any());
     }
 
     @Test
@@ -59,7 +76,7 @@ class PortfolioEventListenerTest {
 
         listener.listen(objectMapper.writeValueAsString(event));
 
-        verify(ingestionService).delete("p-1", "user-1");
+        verify(ingestionService).delete(eq("p-1"), eq("user-1"), eq(null), eq(null));
         verify(ingestionService, never()).ingest(any());
     }
 
