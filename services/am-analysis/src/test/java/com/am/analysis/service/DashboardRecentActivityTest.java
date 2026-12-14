@@ -32,6 +32,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
@@ -88,6 +89,47 @@ class DashboardRecentActivityTest {
         assertEquals(20.0, items.get(0).path("profitLossPercent").asDouble());
         assertTrue(items.get(1).path("profitLossPercent").isNull());
         verifyNoInteractions(portfolioBootstrapTrigger);
+    }
+
+    @Test
+    void classifiesPricedHoldingsByDailyMoveWhenPurchaseCostIsMissing() {
+        var winner = holding("DAILY_WIN", 110.0, MarketStats.PRICE_QUOTE);
+        winner.getInvestment().setAveragePrice(null);
+        winner.getMarket().setDayChange(10.0);
+        winner.getMarket().setDayChangePercentage(10.0);
+        var loser = holding("DAILY_LOSS", 90.0, MarketStats.PRICE_NAV);
+        loser.getInvestment().setAveragePrice(null);
+        loser.getMarket().setDayChange(-10.0);
+        loser.getMarket().setDayChangePercentage(-10.0);
+        var costOnly = holding("COST_ONLY", 100.0, MarketStats.PRICE_COST);
+        costOnly.getInvestment().setAveragePrice(null);
+        costOnly.getMarket().setDayChange(5.0);
+        var totalWinner = holding("TOTAL_WIN", 110.0, MarketStats.PRICE_QUOTE);
+        totalWinner.getMarket().setDayChange(-5.0);
+
+        var entity = AnalysisEntity.builder().sourceId("portfolio-fixture")
+                .holdings(List.of(winner, loser, costOnly, totalWinner)).build();
+        when(entityLoadService.loadPortfoliosForUser("fixture", BootstrapTrigger.DASHBOARD))
+                .thenReturn(EntityLoadResult.of(List.of(entity), false));
+
+        var response = service.getRecentActivity("fixture", ActivityFilter.builder().size(10).build());
+        Map<String, ActivityItem> rows = response.getItems().stream()
+                .collect(Collectors.toMap(ActivityItem::getSymbol, Function.identity()));
+
+        assertEquals("WIN", rows.get("DAILY_WIN").getStatus());
+        assertNull(rows.get("DAILY_WIN").getProfitLossPercent());
+        assertEquals(10.0, rows.get("DAILY_WIN").getDayChangePercent());
+        assertEquals("LOSS", rows.get("DAILY_LOSS").getStatus());
+        assertFalse(rows.get("DAILY_LOSS").isPositive());
+        assertEquals("NEUTRAL", rows.get("COST_ONLY").getStatus());
+        assertEquals("WIN", rows.get("TOTAL_WIN").getStatus());
+        assertEquals(2, response.getTotalWinning());
+        assertEquals(1, response.getTotalLosing());
+
+        var losses = service.getRecentActivity("fixture", ActivityFilter.builder()
+                .status("LOSS").size(10).build());
+        assertEquals(1, losses.getTotalItems());
+        assertEquals("DAILY_LOSS", losses.getItems().get(0).getSymbol());
     }
 
     private static AnalysisHolding holding(String symbol, double price, String source) {

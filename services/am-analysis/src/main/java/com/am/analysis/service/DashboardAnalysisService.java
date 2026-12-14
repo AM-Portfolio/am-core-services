@@ -288,7 +288,9 @@ public class DashboardAnalysisService implements DashboardRefreshPort {
             profitLossPct = ((currentPrice - avgBuyingPrice) / avgBuyingPrice) * 100.0;
         }
 
-        String status = ActivityItem.resolveStatus(profitLoss);
+        // Overall return needs a real purchase cost. When it is unavailable,
+        // classify a priced holding by its known daily movement instead.
+        String status = ActivityItem.resolveStatus(profitLoss != null ? profitLoss : dayChangePct);
 
         // Human-readable title
         String title = symbol != null ? symbol : "Unknown";
