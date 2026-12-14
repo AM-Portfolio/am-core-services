@@ -66,7 +66,8 @@ public class ActivityItem {
 
     @com.fasterxml.jackson.annotation.JsonProperty("isPositive")
     public Boolean isPositive() {
-        return profitLoss != null ? profitLoss >= 0 : true;
+        Double change = profitLoss != null ? profitLoss : dayChangePercent;
+        return change == null || change >= 0;
     }
 
     @com.fasterxml.jackson.annotation.JsonProperty("profitLossPercentage")
@@ -75,9 +76,8 @@ public class ActivityItem {
     }
 
     /**
-     * WIN  = profitable position (profitLoss > 0)
-     * LOSS = losing position    (profitLoss < 0)
-     * NEUTRAL = breakeven or P&L unavailable
+     * WIN / LOSS use overall P&L when purchase cost is known, otherwise daily
+     * movement when available. NEUTRAL means flat or no usable movement.
      */
     @Schema(description = "P&L bucket: WIN, LOSS, or NEUTRAL", example = "WIN")
     private String status;
