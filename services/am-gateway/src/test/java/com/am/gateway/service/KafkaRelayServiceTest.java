@@ -80,6 +80,26 @@ class KafkaRelayServiceTest {
     }
 
     @Test
+    void handleStockUpdate_relaysDerivativePricesByInstrumentKeyWithoutDroppingFields() throws Exception {
+        String message = """
+                {
+                  "eventType": "FNO_PRICE_UPDATE",
+                  "derivativePrices": [
+                    {"instrumentKey": "NSE_FO|123", "symbol": "NIFTY FUT", "lastPrice": 22000.0, "oi": 100, "depth": {"buy": []}}
+                  ]
+                }
+                """;
+
+        relayService.handleStockUpdate(message);
+
+        ArgumentCaptor<String> payloadCaptor = ArgumentCaptor.forClass(String.class);
+        verify(messagingTemplate).convertAndSend(eq("/topic/fno/NSE_FO|123"), payloadCaptor.capture());
+        JsonNode payload = objectMapper.readTree(payloadCaptor.getValue());
+        assertEquals(100, payload.get("oi").asInt());
+        assertTrue(payload.has("depth"));
+    }
+
+    @Test
     void handleStockUpdate_preservesChangeFieldsForIndexWithSpaces() throws Exception {
         String message = """
                 {
