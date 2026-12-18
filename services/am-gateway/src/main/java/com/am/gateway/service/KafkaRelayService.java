@@ -51,6 +51,18 @@ public class KafkaRelayService {
                         count++;
                     }
                 }
+                JsonNode derivativePrices = event.get("derivativePrices");
+                if (derivativePrices != null && derivativePrices.isArray()) {
+                    for (JsonNode price : derivativePrices) {
+                        JsonNode instrumentKey = price.get("instrumentKey");
+                        if (instrumentKey == null || instrumentKey.asText().isBlank()) {
+                            continue;
+                        }
+                        String payload = objectMapper.writeValueAsString(price);
+                        messagingTemplate.convertAndSend("/topic/fno/" + instrumentKey.asText(), payload);
+                        count++;
+                    }
+                }
                 flowLogger.complete(span, "prices", count);
                 businessMetrics.kafkaRelay("stock", "success");
             } catch (Exception e) {
