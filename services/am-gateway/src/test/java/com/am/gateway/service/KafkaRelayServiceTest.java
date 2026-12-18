@@ -113,7 +113,8 @@ class KafkaRelayServiceTest {
                       "changePercent": 0.4829,
                       "exchange": "NSE",
                       "futureProviderField": "kept"
-                    }
+                    },
+                    {"symbol": "NIFTY BANK", "lastPrice": 48000.0}
                   ]
                 }
                 """;
@@ -129,6 +130,7 @@ class KafkaRelayServiceTest {
         assertEquals(124.60, payload.get("change").asDouble());
         assertEquals(0.4829, payload.get("changePercent").asDouble());
         assertEquals("kept", payload.get("futureProviderField").asText());
+        verify(messagingTemplate).convertAndSend(eq("/topic/stock/NIFTY BANK"), any(String.class));
     }
 
     @Test
