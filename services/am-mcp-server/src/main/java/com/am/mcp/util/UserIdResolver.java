@@ -28,4 +28,16 @@ public final class UserIdResolver {
         log.warn("UserIdResolver: no JWT and no userId arg; using default userId={}", fallback);
         return fallback;
     }
+
+    /**
+     * Strict owner resolution for write tools (Phase 3.7).
+     * NEVER accepts a model-supplied userId and NEVER falls back to a default user.
+     */
+    public static String requireJwtUserId() {
+        String fromJwt = UserContext.getUserId();
+        if (fromJwt == null || fromJwt.isBlank() || "anonymous".equalsIgnoreCase(fromJwt)) {
+            throw new IllegalStateException("Authenticated JWT subject (sub) is required for write tools.");
+        }
+        return fromJwt;
+    }
 }

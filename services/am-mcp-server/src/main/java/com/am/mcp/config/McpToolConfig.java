@@ -4,9 +4,12 @@ import com.am.mcp.contract.ContractMcpRegistry;
 import com.am.mcp.tools.AiAgentTools;
 import com.am.mcp.tools.AnalysisTools;
 import com.am.mcp.tools.BasketTools;
+import com.am.mcp.tools.JournalTools;
+import com.am.mcp.tools.MarketExtendedTools;
 import com.am.mcp.tools.MarketTools;
 import com.am.mcp.tools.PortfolioTools;
 import com.am.mcp.tools.TradeTools;
+import com.am.mcp.tools.WriteTools;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.ToolCallbackProvider;
 import org.springframework.ai.tool.method.MethodToolCallbackProvider;
@@ -32,17 +35,23 @@ public class McpToolConfig {
             ObjectProvider<PortfolioTools> portfolioTools,
             ObjectProvider<BasketTools> basketTools,
             ObjectProvider<MarketTools> marketTools,
+            ObjectProvider<MarketExtendedTools> marketExtendedTools,
             ObjectProvider<TradeTools> tradeTools,
+            ObjectProvider<JournalTools> journalTools,
             ObjectProvider<AnalysisTools> analysisTools,
-            ObjectProvider<AiAgentTools> aiAgentTools) {
+            ObjectProvider<AiAgentTools> aiAgentTools,
+            ObjectProvider<WriteTools> writeTools) {
 
         List<Object> toolObjects = new ArrayList<>();
         portfolioTools.ifAvailable(t -> toolObjects.add(unwrap(t)));
         basketTools.ifAvailable(t -> toolObjects.add(unwrap(t)));
         marketTools.ifAvailable(t -> toolObjects.add(unwrap(t)));
+        marketExtendedTools.ifAvailable(t -> toolObjects.add(unwrap(t)));
         tradeTools.ifAvailable(t -> toolObjects.add(unwrap(t)));
+        journalTools.ifAvailable(t -> toolObjects.add(unwrap(t)));
         analysisTools.ifAvailable(t -> toolObjects.add(unwrap(t)));
         aiAgentTools.ifAvailable(t -> toolObjects.add(unwrap(t)));
+        writeTools.ifAvailable(t -> toolObjects.add(unwrap(t)));
 
         return MethodToolCallbackProvider.builder()
                 .toolObjects(toolObjects.toArray())

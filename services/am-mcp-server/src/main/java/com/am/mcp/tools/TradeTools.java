@@ -154,11 +154,14 @@ public class TradeTools {
             """)
     @CircuitBreaker(name = "am-trade", fallbackMethod = "filterFallback")
     public String filterTrades(
-            @ToolParam(description = "Optional stock symbol.") String symbol,
-            @ToolParam(description = "Optional status (e.g. OPEN, CLOSED).") String status,
-            @ToolParam(description = "Optional portfolio UUID.") String portfolioId) {
+            @ToolParam(description = "Optional stock symbol.", required = false) String symbol,
+            @ToolParam(description = "Optional status (e.g. OPEN, CLOSED).", required = false) String status,
+            @ToolParam(description = "Optional portfolio UUID.", required = false) String portfolioId,
+            @ToolParam(description = "Optional user ID.", required = false) String userId) {
+        String uid = resolve(userId);
         try {
             Map<String, Object> filters = new HashMap<>();
+            filters.put("userId", uid);
             if (symbol != null && !symbol.isBlank()) {
                 filters.put("symbol", symbol);
             }
@@ -169,12 +172,27 @@ public class TradeTools {
                 filters.put("portfolioId", portfolioId);
             }
             return response.toJson(tradeClientService.filterTrades(filters));
-        } catch (Exception e) {
-            return response.errorJson("filter_trades", e);
+        } catch (Exception upstreamEx) {
+            log.warn("filter_trades upstream failed ({}); falling back to recent trades filter", upstreamEx.getMessage());
+            try {
+                List<TradeTransaction> matched = tradeClientService.getRecentTrades(uid, 0, 100).stream()
+                        .filter(t -> symbol == null || symbol.isBlank()
+                                || (t.getSymbol() != null && t.getSymbol().toLowerCase().contains(symbol.toLowerCase())))
+                        .filter(t -> status == null || status.isBlank()
+                                || (t.getStatus() != null && t.getStatus().toString().equalsIgnoreCase(status)))
+                        .collect(Collectors.toList());
+                Map<String, Object> fallback = new LinkedHashMap<>();
+                fallback.put("trades", matched);
+                fallback.put("count", matched.size());
+                fallback.put("source", "recent_trades_fallback");
+                return response.toJson(fallback);
+            } catch (Exception e) {
+                return response.errorJson("filter_trades", e);
+            }
         }
     }
 
-    public String filterFallback(String s, String st, String p, Exception e) {
+    public String filterFallback(String s, String st, String p, String u, Exception e) {
         return response.unavailable("am-trade (filter)");
     }
 
@@ -186,21 +204,36 @@ public class TradeTools {
     public String getTradesByDateRange(
             @ToolParam(description = "Start date YYYY-MM-DD.") String fromDate,
             @ToolParam(description = "End date YYYY-MM-DD.") String toDate,
-            @ToolParam(description = "Optional portfolio UUID.") String portfolioId) {
+            @ToolParam(description = "Optional portfolio UUID.", required = false) String portfolioId,
+            @ToolParam(description = "Optional user ID.", required = false) String userId) {
+        String uid = resolve(userId);
         try {
             Map<String, Object> filters = new HashMap<>();
+            filters.put("userId", uid);
             filters.put("fromDate", fromDate);
             filters.put("toDate", toDate);
             if (portfolioId != null && !portfolioId.isBlank()) {
                 filters.put("portfolioId", portfolioId);
             }
             return response.toJson(tradeClientService.filterTrades(filters));
-        } catch (Exception e) {
-            return response.errorJson("get_trades_by_date_range", e);
+        } catch (Exception upstreamEx) {
+            log.warn("get_trades_by_date_range upstream failed ({}); falling back to recent trades", upstreamEx.getMessage());
+            try {
+                List<TradeTransaction> recent = tradeClientService.getRecentTrades(uid, 0, 100);
+                Map<String, Object> fallback = new LinkedHashMap<>();
+                fallback.put("fromDate", fromDate);
+                fallback.put("toDate", toDate);
+                fallback.put("trades", recent);
+                fallback.put("count", recent.size());
+                fallback.put("source", "recent_trades_fallback");
+                return response.toJson(fallback);
+            } catch (Exception e) {
+                return response.errorJson("get_trades_by_date_range", e);
+            }
         }
     }
 
-    public String dateRangeFallback(String f, String t, String p, Exception e) {
+    public String dateRangeFallback(String f, String t, String p, String u, Exception e) {
         return response.unavailable("am-trade (date range)");
     }
 
@@ -210,15 +243,28 @@ public class TradeTools {
             """)
     @CircuitBreaker(name = "am-trade", fallbackMethod = "metricsFallback")
     public String getTradeMetrics(
-            @ToolParam(description = "Trade portfolio UUID.") String portfolioId) {
+            @ToolParam(description = "Trade portfolio UUID.") String portfolioId,
+            @ToolParam(description = "Optional user ID.", required = false) String userId) {
+        String uid = resolve(userId);
         try {
             return response.toJson(tradeClientService.getTradeMetrics(portfolioId));
-        } catch (Exception e) {
-            return response.errorJson("get_trade_metrics", e);
+        } catch (Exception upstreamEx) {
+            log.warn("get_trade_metrics upstream failed for {} ({}); falling back to recent trades summary",
+                    portfolioId, upstreamEx.getMessage());
+            try {
+                List<TradeTransaction> recent = tradeClientService.getRecentTrades(uid, 0, 100);
+                Map<String, Object> fallback = new LinkedHashMap<>();
+                fallback.put("portfolioId", portfolioId);
+                fallback.put("totalTrades", recent.size());
+                fallback.put("source", "recent_trades_fallback");
+                return response.toJson(fallback);
+            } catch (Exception e) {
+                return response.errorJson("get_trade_metrics", e);
+            }
         }
     }
 
-    public String metricsFallback(String p, Exception e) {
+    public String metricsFallback(String p, String u, Exception e) {
         return response.unavailable("am-trade (metrics)");
     }
 
@@ -228,15 +274,28 @@ public class TradeTools {
             """)
     @CircuitBreaker(name = "am-trade", fallbackMethod = "tradeSummaryFallback")
     public String getTradePortfolioSummaries(
-            @ToolParam(description = "Trade portfolio UUID.") String portfolioId) {
+            @ToolParam(description = "Trade portfolio UUID.") String portfolioId,
+            @ToolParam(description = "Optional user ID.", required = false) String userId) {
+        String uid = resolve(userId);
         try {
             return response.toJson(tradeClientService.getTradePortfolioSummary(portfolioId));
-        } catch (Exception e) {
-            return response.errorJson("get_trade_portfolio_summaries", e);
+        } catch (Exception upstreamEx) {
+            log.warn("get_trade_portfolio_summaries upstream failed for {} ({}); falling back to recent trades summary",
+                    portfolioId, upstreamEx.getMessage());
+            try {
+                List<TradeTransaction> recent = tradeClientService.getRecentTrades(uid, 0, 100);
+                Map<String, Object> fallback = new LinkedHashMap<>();
+                fallback.put("portfolioId", portfolioId);
+                fallback.put("recentTradesCount", recent.size());
+                fallback.put("source", "recent_trades_fallback");
+                return response.toJson(fallback);
+            } catch (Exception e) {
+                return response.errorJson("get_trade_portfolio_summaries", e);
+            }
         }
     }
 
-    public String tradeSummaryFallback(String p, Exception e) {
+    public String tradeSummaryFallback(String p, String u, Exception e) {
         return response.unavailable("am-trade (portfolio summary)");
     }
 

@@ -78,6 +78,7 @@ public class AmMcpProperties {
         private String portfolioUrl = "http://localhost:8060";
         private String tradeUrl = "http://localhost:8040";
         private String marketDataUrl = "http://localhost:8050";
+        private String omsUrl = "http://localhost:8070";
 
         public void setAiAgentUrl(String v) {
             this.aiAgentUrl = v;
@@ -98,12 +99,17 @@ public class AmMcpProperties {
         public void setMarketDataUrl(String v) {
             this.marketDataUrl = v;
         }
+
+        public void setOmsUrl(String v) {
+            this.omsUrl = v;
+        }
     }
 
     @Getter
     public static class Timeouts {
         private int connectMs = 3000;
         private int readMs = 15000;
+        private int basketReadMs = 45000;
         private int aiAgentReadMs = 90000;
 
         public void setConnectMs(int v) {
@@ -112,6 +118,10 @@ public class AmMcpProperties {
 
         public void setReadMs(int v) {
             this.readMs = v;
+        }
+
+        public void setBasketReadMs(int v) {
+            this.basketReadMs = v;
         }
 
         public void setAiAgentReadMs(int v) {
@@ -164,9 +174,12 @@ public class AmMcpProperties {
         private final ToolGroup portfolio = new ToolGroup(true);
         private final ToolGroup basket = new ToolGroup(true);
         private final ToolGroup trade = new ToolGroup(true);
+        private final ToolGroup journal = new ToolGroup(true);
         private final ToolGroup market = new ToolGroup(true);
+        private final ToolGroup marketExtended = new ToolGroup(true);
         private final ToolGroup analysis = new ToolGroup(true);
         private final ToolGroup aiAgent = new ToolGroup(true);
+        private final ToolGroup write = new ToolGroup(false);
 
         @Getter
         public static class ToolGroup {

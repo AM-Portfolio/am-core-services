@@ -3,6 +3,7 @@ package com.am.mcp.tools;
 import com.am.analysis.adapter.model.AnalysisEntity;
 import com.am.analysis.adapter.model.AnalysisEntityType;
 import com.am.analysis.adapter.repository.AnalysisRepository;
+import com.am.mcp.auth.AuthTokenProvider;
 import com.am.mcp.config.AmMcpProperties;
 import com.am.mcp.util.PortfolioAnalysisAggregator;
 import com.am.mcp.util.ResponseHelper;
@@ -19,7 +20,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
 
 import java.time.LocalDate;
 import java.util.LinkedHashMap;
@@ -42,6 +45,8 @@ public class PortfolioTools {
     private final PortfolioManagementApi portfolioManagementApi;
     private final PortfolioAnalyticsApi portfolioAnalyticsApi;
     private final AnalysisRepository analysisRepository;
+    private final RestClient restClient;
+    private final AuthTokenProvider authTokenProvider;
     private final AmMcpProperties props;
     private final ResponseHelper response;
 
@@ -136,25 +141,31 @@ public class PortfolioTools {
               "How is my RELIANCE doing?", "What is my profit on HDFC Bank?",
               "Tell me about my TCS holding."
             """)
-    @CircuitBreaker(name = "am-portfolio", fallbackMethod = "holdingDetailFallback")
+    @CircuitBreaker(name = "am-analysis", fallbackMethod = "holdingDetailFallback")
     public String getHoldingDetail(
-            @ToolParam(description = "Stock symbol (e.g. 'RELIANCE', 'HDFC', 'TCS').") String symbol) {
+            @ToolParam(description = "Stock symbol (e.g. 'RELIANCE', 'HDFC', 'TCS').") String symbol,
+            @ToolParam(description = "Authenticated user id. Ignored when a user JWT is present.", required = false) String userId) {
         try {
-            List<PortfolioBasicInfo> portfolios = portfolioManagementApi.getPortfolioBasicDetails();
-            for (PortfolioBasicInfo p : portfolios) {
-                PortfolioHoldings holdings = portfolioManagementApi.getPortfolioHoldings(
-                        p.getPortfolioId(), null, null, null);
-                if (holdings.getEquityHoldings() != null) {
-                    var match = holdings.getEquityHoldings().stream()
-                            .filter(h -> h.getSymbol() != null && h.getSymbol().equalsIgnoreCase(symbol))
-                            .findFirst();
-                    if (match.isPresent()) {
-                        Map<String, Object> result = new LinkedHashMap<>();
-                        result.put("portfolioId", p.getPortfolioId());
-                        result.put("holding", match.get());
-                        return response.toJson(result);
-                    }
+            String uid = UserIdResolver.resolve(userId, props);
+            List<AnalysisEntity> entities = analysisRepository.findByOwnerIdAndType(uid, AnalysisEntityType.HOLDING);
+            if (entities.isEmpty() || PortfolioAnalysisAggregator.listHoldings(entities).isEmpty()) {
+                List<AnalysisEntity> portfolios = analysisRepository.findByOwnerIdAndType(uid, AnalysisEntityType.PORTFOLIO);
+                if (!portfolios.isEmpty()) {
+                    entities = portfolios;
                 }
+            }
+            List<Map<String, Object>> holdings = PortfolioAnalysisAggregator.listHoldings(entities);
+            var analysisMatch = holdings.stream()
+                    .filter(h -> {
+                        Object sym = h.get("symbol");
+                        return sym != null && sym.toString().equalsIgnoreCase(symbol);
+                    })
+                    .findFirst();
+            if (analysisMatch.isPresent()) {
+                Map<String, Object> result = new LinkedHashMap<>();
+                result.put("symbol", symbol);
+                result.put("holding", analysisMatch.get());
+                return response.toJson(result);
             }
             return response.failure("get_holding_detail", "NOT_FOUND",
                     "No holding found matching '" + symbol + "'", false,
@@ -165,8 +176,8 @@ public class PortfolioTools {
         }
     }
 
-    public String holdingDetailFallback(String symbol, Exception e) {
-        return response.unavailable("am-portfolio (holding detail)");
+    public String holdingDetailFallback(String symbol, String userId, Exception e) {
+        return response.unavailable("am-analysis (holding detail)");
     }
 
     @Tool(name = "get_portfolio_overviews", description = """
@@ -204,9 +215,24 @@ public class PortfolioTools {
         try {
             PortfolioModelV1 model = portfolioManagementApi.getPortfolioById(portfolioId);
             return response.toJson(model);
-        } catch (Exception e) {
-            log.error("Failed to fetch portfolio by id {}", portfolioId, e);
-            return response.errorJson("get_portfolio_by_id", e);
+        } catch (Exception sdkEx) {
+            // Generated OpenAPI enum (e.g. FundTypeEnum='DEFAULT') can lag behind backend JSON.
+            log.warn("SDK getPortfolioById failed for {} ({}); falling back to raw JSON GET",
+                    portfolioId, sdkEx.getMessage());
+            try {
+                String url = props.getServices().getPortfolioUrl() + "/v1/portfolios/" + portfolioId;
+                String token = authTokenProvider.getToken();
+                RestClient.RequestHeadersSpec<?> spec = restClient.get()
+                        .uri(url)
+                        .accept(MediaType.APPLICATION_JSON);
+                if (token != null && !token.isBlank()) {
+                    spec = spec.header("Authorization", "Bearer " + token);
+                }
+                return response.toJson(spec.retrieve().body(Object.class));
+            } catch (Exception rawEx) {
+                log.error("Failed to fetch portfolio by id {}", portfolioId, rawEx);
+                return response.errorJson("get_portfolio_by_id", rawEx);
+            }
         }
     }
 
