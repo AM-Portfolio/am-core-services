@@ -25,9 +25,16 @@ class AuthTokenProviderTest {
         props.getAuth().setUrl("http://identity");
 
         AuthTokenProvider provider = new AuthTokenProvider(props, mock(RestClient.class));
-        UserContext.setToken("user-jwt");
+        String userJwt = java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("{\"alg\":\"none\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                + "."
+                + java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("{\"sub\":\"u-1\",\"email\":\"alice@example.com\",\"preferred_username\":\"alice\"}"
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                + ".sig";
+        UserContext.setToken(userJwt);
 
-        assertThat(provider.getToken()).isEqualTo("user-jwt");
+        assertThat(provider.getToken()).isEqualTo(userJwt);
     }
 
     @Test

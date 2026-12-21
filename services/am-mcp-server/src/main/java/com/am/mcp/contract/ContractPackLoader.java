@@ -154,9 +154,9 @@ public final class ContractPackLoader {
                     .filter(Files::isRegularFile)
                     .filter(p -> p.getFileName().toString().equals("tools.json"))
                     .filter(p -> {
-                        String s = p.toString().replace('\\', '/').toLowerCase(Locale.ROOT);
+                        String rel = "/" + root.relativize(p).toString().replace('\\', '/').toLowerCase(Locale.ROOT);
                         // Prefer service trees; skip random nested copies under target/
-                        return !s.contains("/target/") && !s.contains("/.git/");
+                        return !rel.contains("/target/") && !rel.contains("/.git/");
                     })
                     .sorted()
                     .collect(Collectors.toList());
