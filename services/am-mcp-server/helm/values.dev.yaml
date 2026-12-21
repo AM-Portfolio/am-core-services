@@ -30,6 +30,7 @@ vault:
 # Public HTTPS on am-dev.asrax.in (Traefik strip-prefix). Image tag comes from CI/Helm.
 env:
   SPRING_PROFILES_ACTIVE: "dev"
+  # Match am-analysis-dev so portfolio/holding queries read live dev entities
   MONGODB_DATABASE: "am_analysis_dev"
   SPRING_DATA_MONGODB_DATABASE: "am_analysis_dev"
   SPRING_DATA_MONGODB_URI: "mongodb://mongodb.infra.svc.cluster.local:27017/mcp"
