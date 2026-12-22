@@ -80,11 +80,70 @@ public class PortfolioTools {
                     entities = portfolios;
                 }
             }
-            return response.toJson(PortfolioAnalysisAggregator.summarize(entities));
+            Map<String, Object> summary = PortfolioAnalysisAggregator.summarize(entities);
+            if (isEmptySummary(summary)) {
+                // The analysis copy can be missing or stale; fall back to the live dashboard summary
+                // (same /v1/portfolios/summary the UI shows) so users never see a false zero.
+                Map<String, Object> live = fetchLiveSummary(portfolioId);
+                if (live != null) {
+                    log.info("[MCP] get_portfolio_summary used live am-portfolio summary for userId={}", uid);
+                    return response.toJson(live);
+                }
+            }
+            return response.toJson(summary);
         } catch (Exception e) {
             log.error("Failed to fetch portfolio summary", e);
             return response.errorJson("get_portfolio_summary", e);
         }
+    }
+
+    static boolean isEmptySummary(Map<String, Object> summary) {
+        return asDouble(summary.get("currentValue")) == 0.0 && asDouble(summary.get("investmentValue")) == 0.0;
+    }
+
+    private static double asDouble(Object v) {
+        return v instanceof Number n ? n.doubleValue() : 0.0;
+    }
+
+    /** Live summary from am-portfolio, reduced to scalar fields (drops large nested maps). */
+    @SuppressWarnings("unchecked")
+    Map<String, Object> fetchLiveSummary(String portfolioId) {
+        try {
+            String url = props.getServices().getPortfolioUrl() + "/v1/portfolios/summary"
+                    + (portfolioId != null && !portfolioId.isBlank() ? "?portfolioId=" + portfolioId : "");
+            String token = authTokenProvider.getToken();
+            RestClient.RequestHeadersSpec<?> spec = restClient.get().uri(url).accept(MediaType.APPLICATION_JSON);
+            if (token != null && !token.isBlank()) {
+                spec = spec.header("Authorization", "Bearer " + token);
+            }
+            Object body = spec.retrieve().body(Object.class);
+            return toCompactSummary(body);
+        } catch (Exception ex) {
+            log.warn("[MCP] live portfolio summary failed: {}", ex.getMessage());
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> toCompactSummary(Object body) {
+        if (!(body instanceof Map<?, ?> raw)) {
+            return null;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> e : ((Map<Object, Object>) raw).entrySet()) {
+            Object v = e.getValue();
+            if (v == null || v instanceof Number || v instanceof String || v instanceof Boolean) {
+                out.put(String.valueOf(e.getKey()), v);
+            }
+        }
+        if (out.containsKey("currentValue") && !out.containsKey("totalValue")) {
+            out.put("totalValue", out.get("currentValue"));
+        }
+        if (out.containsKey("investmentValue") && !out.containsKey("totalInvested")) {
+            out.put("totalInvested", out.get("investmentValue"));
+        }
+        out.put("source", "am-portfolio-live");
+        return isEmptySummary(out) ? null : out;
     }
 
     public String portfolioSummaryFallback(String portfolioId, String userId, Exception e) {
