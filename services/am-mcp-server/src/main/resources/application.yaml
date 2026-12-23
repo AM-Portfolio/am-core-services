@@ -72,6 +72,7 @@ am:
     portfolio-url: ${AM_PORTFOLIO_URL:http://localhost:8060}
     trade-url: ${AM_TRADE_URL:http://localhost:8040}
     market-data-url: ${MARKET_DATA_URL:http://localhost:8050}
+    oms-url: ${AM_OMS_URL:http://localhost:8070}
 
   # ── Tool Group Toggles ── set false to disable a group without recompiling ──
   tools:

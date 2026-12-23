@@ -45,6 +45,7 @@ env:
   AM_AI_AGENT_URL: "https://am-preprod.asrax.in/ai"
   AM_PORTFOLIO_URL: "https://am-preprod.asrax.in/portfolio"
   AM_TRADE_URL: "https://am-preprod.asrax.in/trade"
+  AM_OMS_URL: "https://am-preprod.asrax.in"
   MARKET_DATA_URL: "https://am-preprod.asrax.in/market"
   AM_DEFAULT_USER: "user1"
   AM_TOOLS_ANALYSIS_ENABLED: "true"

@@ -41,6 +41,7 @@ env:
   AM_AI_AGENT_URL: "https://am.asrax.in/ai"
   AM_PORTFOLIO_URL: "https://am.asrax.in/portfolio"
   AM_TRADE_URL: "https://am.asrax.in/trade"
+  AM_OMS_URL: "https://am.asrax.in"
   MARKET_DATA_URL: "https://am.asrax.in/market"
 
 ingress:

@@ -45,6 +45,21 @@ public class WriteApiClient {
         return spec.body(body != null ? body : Map.of()).retrieve().body(Object.class);
     }
 
+    public Object postWithHeaders(String baseUrl, String path, Object body, Map<String, String> headers) {
+        String token = authTokenProvider.getToken();
+        RestClient.RequestBodySpec spec = restClient.post()
+                .uri(baseUrl + path)
+                .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.APPLICATION_JSON);
+        if (token != null && !token.isBlank()) {
+            spec = spec.header("Authorization", "Bearer " + token);
+        }
+        for (Map.Entry<String, String> h : headers.entrySet()) {
+            spec = spec.header(h.getKey(), h.getValue());
+        }
+        return spec.body(body != null ? body : Map.of()).retrieve().body(Object.class);
+    }
+
     public Object put(String baseUrl, String path, Object body) {
         String token = authTokenProvider.getToken();
         RestClient.RequestBodySpec spec = restClient.put()

@@ -43,14 +43,7 @@ public class WriteTools {
             @ToolParam(description = "Optional mood/emotion tag (e.g. CALM, FOMO).") String emotion) {
         try {
             String owner = UserIdResolver.requireJwtUserId();
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("userId", owner);
-            body.put("symbol", symbol != null ? symbol.trim().toUpperCase() : "");
-            body.put("title", title != null ? title : "");
-            body.put("notes", notes != null ? notes : "");
-            if (emotion != null && !emotion.isBlank()) {
-                body.put("emotion", emotion.trim().toUpperCase());
-            }
+            Map<String, Object> body = journalEntryBody(symbol, title, notes, emotion);
             return response.toJson(client.post(client.tradeBaseUrl(), "/v1/journal", body));
         } catch (Exception e) {
             return response.errorJson("create_journal_entry", e);
@@ -76,15 +69,15 @@ public class WriteTools {
     }
 
     @Tool(name = "place_paper_order",
-          description = "[paper][write][T1] Record a simulated BUY or SELL trade into the authenticated user's kind=PAPER portfolio (no live OMS order). Validates side and sell quantity. Requires HITL confirmation.")
+          description = "[paper][write][T1] Place a simulated BUY or SELL market order in the authenticated user's PAPER wallet (the app's Market > Paper section; no real money). Paper orders fill only while the market is open. Requires HITL confirmation.")
     public String placePaperOrder(
-            @ToolParam(description = "Paper portfolio ID (kind=PAPER).") String portfolioId,
+            @ToolParam(description = "Ignored: the user's PAPER wallet is found automatically.") String portfolioId,
             @ToolParam(description = "NSE stock symbol (e.g. TCS).") String symbol,
             @ToolParam(description = "BUY or SELL.") String side,
             @ToolParam(description = "Positive integer share quantity.") Integer quantity,
-            @ToolParam(description = "Execution price in INR.") Double price) {
+            @ToolParam(description = "Reference price in INR (the OMS fills at the live market price).") Double price) {
         try {
-            String owner = UserIdResolver.requireJwtUserId();
+            UserIdResolver.requireJwtUserId();
             String normSide = side != null ? side.trim().toUpperCase() : "";
             if (!"BUY".equals(normSide) && !"SELL".equals(normSide)) {
                 return response.toJson(Map.of("error", "INVALID_SIDE", "message", "side must be BUY or SELL"));
@@ -92,41 +85,60 @@ public class WriteTools {
             if (quantity == null || quantity <= 0) {
                 return response.toJson(Map.of("error", "INVALID_QUANTITY", "message", "quantity must be > 0"));
             }
-            if (price == null || price <= 0.0) {
-                return response.toJson(Map.of("error", "INVALID_PRICE", "message", "price must be > 0"));
-            }
             String sym = symbol != null ? symbol.trim().toUpperCase() : "";
             if (sym.isBlank()) {
                 return response.toJson(Map.of("error", "INVALID_SYMBOL", "message", "symbol is required"));
             }
-
-            // Sell-quantity validation against user's paper portfolio holdings before recording SELL
-            if ("SELL".equals(normSide) && portfolioId != null && !portfolioId.isBlank()) {
-                Object existing = client.get(client.portfolioBaseUrl(), "/v1/portfolios/" + portfolioId);
-                double heldQty = extractHeldQuantity(existing, sym);
-                if (heldQty >= 0 && quantity > heldQty) {
-                    return response.toJson(Map.of(
-                            "error", "INSUFFICIENT_PAPER_HOLDING",
-                            "symbol", sym,
-                            "requestedSellQty", quantity,
-                            "availableQty", heldQty,
-                            "message", "Cannot sell more shares than currently held in the paper portfolio."
-                    ));
-                }
+            String walletId = firstWalletId(client.get(client.omsBaseUrl(), "/v1/wallets?kind=PAPER"));
+            if (walletId == null) {
+                return response.toJson(Map.of("error", "NO_PAPER_WALLET",
+                        "message", "No paper trading wallet found. Enable Paper trading in the app first."));
             }
-
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("userId", owner);
-            body.put("portfolioId", portfolioId);
-            body.put("portfolioKind", "PAPER");
-            body.put("symbol", sym);
-            body.put("side", normSide);
-            body.put("quantity", quantity);
-            body.put("price", price);
-            return response.toJson(client.post(client.tradeBaseUrl(), "/v1/trades/details", body));
+            return response.toJson(client.postWithHeaders(client.omsBaseUrl(), "/v1/orders",
+                    paperOrderBody(walletId, sym, normSide, quantity),
+                    Map.of("Idempotency-Key", java.util.UUID.randomUUID().toString())));
         } catch (Exception e) {
             return response.errorJson("place_paper_order", e);
         }
+    }
+
+    /** OMS answers {"data":{"items":[{"walletId":...}]}} for GET /v1/wallets. */
+    static String firstWalletId(Object walletsResponse) {
+        if (walletsResponse instanceof Map<?, ?> m && m.get("data") instanceof Map<?, ?> d
+                && d.get("items") instanceof List<?> items) {
+            for (Object o : items) {
+                if (o instanceof Map<?, ?> w && w.get("walletId") != null) {
+                    return String.valueOf(w.get("walletId"));
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Body for POST /v1/orders (OrderCreateRequest): quantity is a string; market order in the PAPER venue. */
+    static Map<String, Object> paperOrderBody(String walletId, String symbol, String side, int quantity) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("walletId", walletId);
+        body.put("venue", "PAPER");
+        body.put("instrumentType", "EQUITY");
+        body.put("symbol", symbol);
+        body.put("side", side);
+        body.put("orderType", "MARKET");
+        body.put("quantity", String.valueOf(quantity));
+        return body;
+    }
+
+    /** Body for POST /v1/journal (TradeJournalEntryRequest): content + required entryDate; user comes from JWT. */
+    static Map<String, Object> journalEntryBody(String symbol, String title, String notes, String emotion) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("symbol", symbol != null ? symbol.trim().toUpperCase() : "");
+        body.put("title", title != null ? title : "");
+        body.put("content", notes != null ? notes : "");
+        body.put("entryDate", java.time.LocalDateTime.now().toString());
+        if (emotion != null && !emotion.isBlank()) {
+            body.put("customFields", Map.of("emotion", emotion.trim().toUpperCase()));
+        }
+        return body;
     }
 
     @SuppressWarnings("unchecked")
@@ -247,22 +259,65 @@ public class WriteTools {
     // ── Phase 3.5: T2 Writes — Basket Drafts ──────────────────────────────────
 
     @Tool(name = "create_basket_draft",
-          description = "[basket][write][T2] Save a new basket investment draft for the authenticated user. Requires HITL confirmation.")
+          description = "[basket][write][T2] Save a basket draft for the authenticated user. Items are stocks with quantities, e.g. [{\"symbol\":\"TCS\",\"quantity\":2}]. The source portfolio is picked automatically. Requires HITL confirmation.")
     public String createBasketDraft(
             @ToolParam(description = "Draft name.") String name,
-            @ToolParam(description = "Investment amount in INR.") Double amount,
-            @ToolParam(description = "Constituent items list as JSON or structured objects.") Object items) {
+            @ToolParam(description = "Investment amount in INR (optional).") Double amount,
+            @ToolParam(description = "Stocks with quantities, e.g. [{\"symbol\":\"TCS\",\"quantity\":2}].") Object items) {
         try {
             String owner = UserIdResolver.requireJwtUserId();
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("userId", owner);
-            body.put("name", name);
-            body.put("amount", amount);
-            body.put("items", items != null ? items : List.of());
-            return response.toJson(client.post(client.portfolioBaseUrl(), "/v1/basket/drafts", body));
+            String source = pickPortfolioId(client.get(client.portfolioBaseUrl(), "/v1/portfolios/list"));
+            if (source == null) {
+                return response.toJson(Map.of("error", "NO_PORTFOLIO", "message", "Create a portfolio first; a basket draft needs a source portfolio."));
+            }
+            return response.toJson(client.post(client.portfolioBaseUrl(), "/v1/basket/drafts",
+                    basketDraftBody(owner, source, name, amount, items)));
         } catch (Exception e) {
             return response.errorJson("create_basket_draft", e);
         }
+    }
+
+    /** Prefer the PAPER portfolio, else the first one. Accepts a bare list or {"items":[...]}. */
+    static String pickPortfolioId(Object listResp) {
+        Object items = listResp instanceof Map<?, ?> m ? m.get("items") : listResp;
+        String first = null;
+        if (items instanceof List<?> list) {
+            for (Object o : list) {
+                if (!(o instanceof Map<?, ?> p)) continue;
+                Object id = p.get("portfolioId") != null ? p.get("portfolioId") : p.get("id");
+                if (id == null) continue;
+                if ("PAPER".equalsIgnoreCase(String.valueOf(p.get("kind")))) return String.valueOf(id);
+                if (first == null) first = String.valueOf(id);
+            }
+        }
+        return first;
+    }
+
+    /** UpsertBasketDraftRequest: items become manualQtyOverrides (symbol -> quantity). */
+    static Map<String, Object> basketDraftBody(String owner, String sourcePortfolioId, String name, Double amount, Object items) {
+        Map<String, Object> qty = new LinkedHashMap<>();
+        if (items instanceof List<?> list) {
+            for (Object o : list) {
+                if (o instanceof Map<?, ?> m && m.get("symbol") != null) {
+                    Object q = m.get("quantity") != null ? m.get("quantity") : m.get("qty");
+                    qty.put(String.valueOf(m.get("symbol")).trim().toUpperCase(), q != null ? q : 1);
+                }
+            }
+        } else if (items instanceof Map<?, ?> m) {
+            m.forEach((k, v) -> qty.put(String.valueOf(k).trim().toUpperCase(), v));
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("userId", owner);
+        body.put("sourcePortfolioId", sourcePortfolioId);
+        String basketName = name != null && !name.isBlank() ? name.trim() : "Fin AI basket";
+        body.put("basketName", basketName);
+        // Drafts are keyed by (user, source portfolio, etfIsin); a custom stock basket has no ETF.
+        body.put("etfIsin", "CUSTOM-" + basketName.toUpperCase().replaceAll("[^A-Z0-9]+", "-"));
+        body.put("etfName", basketName);
+        body.put("investmentAmount", amount != null ? amount : 0.0);
+        body.put("hasCalculated", false);
+        body.put("manualQtyOverrides", qty);
+        return body;
     }
 
     @Tool(name = "update_basket_draft",

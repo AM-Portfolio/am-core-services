@@ -425,9 +425,7 @@ public class MarketExtendedTools {
         try {
             String owner = UserIdResolver.requireJwtUserId();
             return response.toJson(client.post("/v1/watchlists", Map.of(
-                    "userId", owner,
-                    "name", name,
-                    "description", description != null ? description : ""
+                    "name", name
             )));
         } catch (Exception e) {
             return response.errorJson("create_watchlist", e);
@@ -444,7 +442,6 @@ public class MarketExtendedTools {
         try {
             String owner = UserIdResolver.requireJwtUserId();
             return response.toJson(client.post("/v1/watchlists/" + watchlistId + "/items", Map.of(
-                    "userId", owner,
                     "symbol", sym
             )));
         } catch (Exception e) {
